@@ -1114,6 +1114,7 @@ function getRelationshipsCtx(): RelationshipsContext {
     isClubOwned: __srvCtx.isClubOwned,
     isAvail: __srvCtx.isAvail,
     getTransferWindowState: __srvCtx.getTransferWindowState,
+    getCurrentGameDate: __srvCtx.getCurrentGameDate,
     ensureOwnerProfile: (actorKey: string, hintName?: string, hintPhoto?: string) =>
       ensureOwnerProfile(getAdsCtx(), actorKey, hintName, hintPhoto),
     needClub,

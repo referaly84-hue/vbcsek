@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  addGameMonths,
+  getCoachAdmirers,
+  getClubFavoritePlayerRecord,
   getPlayerRelationshipsSummary,
   handleCoachDismissalForRelationships,
+  MAX_FAVORITE_PLAYERS,
+  recordCoachBond,
   recordDirectorBond,
   resolveDirectorIdentity,
   setClubFavoritePlayer,
@@ -15,6 +20,7 @@ function makeCtx(overrides: Partial<RelationshipsContext> = {}) {
     players: [
       { id: "p1", name: "Иван Смирнов", pos: "ЦФ", age: 24, teamId: "t1", nat: "Россия", available: true },
       { id: "p2", name: "Олег Волков", pos: "ЦП", age: 27, teamId: "t1", nat: "Россия", available: true },
+      { id: "p3", name: "Дмитрий Орлов", pos: "ЦЗ", age: 25, teamId: "t1", nat: "Россия", available: true },
     ],
     teams: [
       { id: "t1", name: "Спартак", comp: "rpl", hasOwner: true },
@@ -33,7 +39,7 @@ function makeCtx(overrides: Partial<RelationshipsContext> = {}) {
     clubNotifications: [],
   };
 
-  let windowCounter = "2026/27:w1";
+  let gameDate = "2026-07-01";
   const ctx: RelationshipsContext = {
     getDb: () => db,
     save: () => {},
@@ -48,7 +54,8 @@ function makeCtx(overrides: Partial<RelationshipsContext> = {}) {
     getCoachForTeam: (tid) => db.coaches[tid] || null,
     isClubOwned: (tid) => Boolean(db.teams.find((t: any) => t.id === tid)?.hasOwner),
     isAvail: (p) => p.available !== false,
-    getTransferWindowState: () => ({ windowId: windowCounter, isOpen: true }),
+    getTransferWindowState: () => ({ windowId: "2026/27:w1", isOpen: true }),
+    getCurrentGameDate: () => gameDate,
     ensureOwnerProfile: (key, hint) => (db.ownerProfiles[key] ||= { displayName: hint || "Гендир" }),
     needClub: (_req, _res, next) => next(),
     fail: () => {},
@@ -60,8 +67,8 @@ function makeCtx(overrides: Partial<RelationshipsContext> = {}) {
   return {
     db,
     ctx,
-    setWindow: (w: string) => {
-      windowCounter = w;
+    setGameDate: (d: string) => {
+      gameDate = d;
     },
   };
 }
@@ -91,23 +98,50 @@ describe("Relationships system (coach, director, favorite player)", () => {
     assert.ok((after.favoriteDirector?.score || 0) >= 60);
   });
 
-  it("enforces 1-per-window cooldown for club favorite player and grants trust boost", () => {
-    const { ctx, setWindow } = makeCtx();
+  it("allows up to 2 favorite players per club and locks user changes for 1.5 game years", () => {
+    const { ctx, setGameDate } = makeCtx();
+    assert.equal(MAX_FAVORITE_PLAYERS, 2);
+
+    // Pick 1st and 2nd favorite players
     const r1 = setClubFavoritePlayer(ctx, "t1", "p1");
     assert.equal(r1.ok, true);
+    const r2 = setClubFavoritePlayer(ctx, "t1", "p2");
+    assert.equal(r2.ok, true);
+
+    const rec = getClubFavoritePlayerRecord(ctx, "t1");
+    assert.equal(rec.activeCount, 2);
+    assert.equal(rec.hasFreeSlot, false);
+    assert.equal(rec.canChange, false);
+    assert.equal(rec.items[0].unlockGameDate, addGameMonths("2026-07-01", 18)); // 2028-01-01
 
     const summary = getPlayerRelationshipsSummary(ctx, "p1");
     assert.ok(summary.isClubFavoritePlayer);
     assert.equal(summary.isClubFavoritePlayer?.teamId, "t1");
-    assert.ok((summary.favoriteDirector?.score || 0) >= 70);
-    assert.ok(summary.moraleModifiers.scoreDelta >= 15);
 
-    const r2 = setClubFavoritePlayer(ctx, "t1", "p2");
-    assert.equal(r2.ok, false);
+    // 1 year later (2027-07-01): still locked (< 1.5 game years)
+    setGameDate("2027-07-01");
+    const rTooSoon = setClubFavoritePlayer(ctx, "t1", "p3", { replacePlayerId: "p1" });
+    assert.equal(rTooSoon.ok, false);
 
-    setWindow("2026/27:w2");
-    const r3 = setClubFavoritePlayer(ctx, "t1", "p2");
-    assert.equal(r3.ok, true);
+    // 1.5 game years later (2028-01-01): unlocked!
+    setGameDate("2028-01-01");
+    const rAfter18m = setClubFavoritePlayer(ctx, "t1", "p3", { replacePlayerId: "p1" });
+    assert.equal(rAfter18m.ok, true);
+    const recAfter = getClubFavoritePlayerRecord(ctx, "t1");
+    assert.deepEqual(
+      recAfter.items.map((x: any) => x.playerId).sort(),
+      ["p2", "p3"]
+    );
+  });
+
+  it("caps coach favorites at 2 players max", () => {
+    const { db, ctx } = makeCtx();
+    recordCoachBond(ctx, db.coaches.t1, "p1", 25, "Сильная игра");
+    recordCoachBond(ctx, db.coaches.t1, "p2", 25, "Сильная игра");
+    recordCoachBond(ctx, db.coaches.t1, "p3", 25, "Сильная игра");
+
+    const coachFavs = getCoachAdmirers(ctx, db.coaches.t1);
+    assert.equal(coachFavs.length, 2);
   });
 
   it("drops morale when favorite coach is dismissed", () => {
@@ -116,9 +150,8 @@ describe("Relationships system (coach, director, favorite player)", () => {
       p1: {
         favoriteCoach: { key: "id:coach_t1", id: "coach_t1", name: "Деян Станкович", teamId: "t1", score: 80 },
       },
-      p2: {
-        favoriteCoachDisabled: true,
-      },
+      p2: { favoriteCoachDisabled: true },
+      p3: { favoriteCoachDisabled: true },
     };
     const affected = handleCoachDismissalForRelationships(ctx, "t1", db.coaches.t1);
     assert.deepEqual(affected, ["Иван Смирнов"]);

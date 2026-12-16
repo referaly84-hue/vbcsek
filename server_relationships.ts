@@ -15,12 +15,16 @@ export interface RelationshipsContext {
   isClubOwned: (tid: string) => boolean;
   isAvail: (p: any, date?: string, comp?: string | null, tid?: string) => boolean;
   getTransferWindowState: () => any;
+  getCurrentGameDate?: () => string;
   ensureOwnerProfile: (actorKey: string, hintName?: string, hintPhoto?: string) => any;
   needClub: (req: Request, res: Response, next: () => void) => void;
   fail: (res: Response, msg: string, code?: number) => void;
   cleanTxt: (v: any, max?: number) => string;
   compName: (id: string) => string;
 }
+
+export const MAX_FAVORITE_PLAYERS = 2;
+export const FAVORITE_PLAYER_COOLDOWN_MONTHS = 18; // 1.5 игрового года
 
 export interface DirectorIdentity {
   isHuman: boolean;
@@ -136,6 +140,105 @@ function getWindowId(ctx: RelationshipsContext): string {
   const db = ctx.getDb();
   const seq = Math.max(1, Number(db?.settings?.transferWindow?.windowSeq || 1));
   return `${ctx.S()}_w${seq}`;
+}
+
+function normalizeIsoDate(raw: any): string {
+  const s = String(raw || "").trim().slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : "";
+}
+
+function getGameDateStr(ctx: RelationshipsContext): string {
+  const raw = ctx.getCurrentGameDate?.();
+  const norm = normalizeIsoDate(raw);
+  if (norm) return norm;
+  const db = ctx.getDb();
+  const fromSet = normalizeIsoDate(db?.settings?.gameDate || db?.settings?.currentGameDate);
+  if (fromSet) return fromSet;
+  return new Date().toISOString().slice(0, 10);
+}
+
+export function addGameMonths(isoDate: string, months: number): string {
+  const norm = normalizeIsoDate(isoDate) || new Date().toISOString().slice(0, 10);
+  const [y, m, d] = norm.split("-").map(Number);
+  const targetIdx = (m - 1) + months;
+  const ty = y + Math.floor(targetIdx / 12);
+  const tm = ((targetIdx % 12) + 12) % 12;
+  const lastDay = new Date(Date.UTC(ty, tm + 1, 0)).getUTCDate();
+  const td = Math.min(d, lastDay);
+  return `${String(ty).padStart(4, "0")}-${String(tm + 1).padStart(2, "0")}-${String(td).padStart(2, "0")}`;
+}
+
+function formatGameDateRu(isoDate: string): string {
+  const norm = normalizeIsoDate(isoDate);
+  if (!norm) return isoDate;
+  const [y, m, d] = norm.split("-");
+  return `${d}.${m}.${y}`;
+}
+
+function describeRemainingLock(currentIso: string, unlockIso: string): string {
+  const a = new Date(`${currentIso}T00:00:00Z`).getTime();
+  const b = new Date(`${unlockIso}T00:00:00Z`).getTime();
+  if (!Number.isFinite(a) || !Number.isFinite(b) || b <= a) return "уже доступно";
+  const days = Math.max(1, Math.round((b - a) / 86400000));
+  if (days >= 365) {
+    const yrs = Math.floor(days / 365);
+    const remM = Math.round((days % 365) / 30);
+    return remM > 0 ? `осталось ~${yrs} г. ${remM} мес.` : `осталось ~${yrs} г.`;
+  }
+  if (days >= 30) {
+    return `осталось ~${Math.max(1, Math.round(days / 30))} мес.`;
+  }
+  return `осталось ${days} дн.`;
+}
+
+function normalizeClubFavoriteList(raw: any): any[] {
+  if (!raw) return [];
+  if (Array.isArray(raw)) return raw.filter((x) => x && x.playerId);
+  if (Array.isArray(raw.items)) return raw.items.filter((x: any) => x && x.playerId);
+  if (typeof raw === "object" && raw.playerId) return [raw];
+  return [];
+}
+
+function countCoachFavorites(db: any, coachKey: string, excludePlayerId?: string): number {
+  let cnt = 0;
+  for (const [pid, rel] of Object.entries(db?.playerRelationships || {}) as [string, any][]) {
+    if (excludePlayerId && pid === excludePlayerId) continue;
+    if (!rel?.favoriteCoach || rel.favoriteCoachDisabled) continue;
+    const fKey = rel.favoriteCoach.key || makeCoachKey(rel.favoriteCoach);
+    if (fKey === coachKey) cnt++;
+  }
+  return cnt;
+}
+
+function enforceCoachFavoriteCap(ctx: RelationshipsContext, coach: any, preferredPlayerId?: string) {
+  if (!coach) return;
+  const db = ctx.getDb();
+  ensureRelationshipsStores(db);
+  const targetKey = makeCoachKey(coach);
+  const holders: Array<{ pid: string; score: number; assignedAt: string; rec: any }> = [];
+  for (const [pid, rel] of Object.entries(db.playerRelationships || {}) as [string, any][]) {
+    if (!rel?.favoriteCoach || rel.favoriteCoachDisabled) continue;
+    const fKey = rel.favoriteCoach.key || makeCoachKey(rel.favoriteCoach);
+    if (fKey === targetKey || isSameCoach(rel.favoriteCoach, coach)) {
+      holders.push({
+        pid,
+        score: Number(rel.favoriteCoach.score || 70),
+        assignedAt: String(rel.favoriteCoach.assignedAt || ""),
+        rec: rel,
+      });
+    }
+  }
+  if (holders.length <= MAX_FAVORITE_PLAYERS) return;
+  holders.sort((a, b) => {
+    if (preferredPlayerId) {
+      if (a.pid === preferredPlayerId) return -1;
+      if (b.pid === preferredPlayerId) return 1;
+    }
+    return b.score - a.score || b.assignedAt.localeCompare(a.assignedAt);
+  });
+  for (let i = MAX_FAVORITE_PLAYERS; i < holders.length; i++) {
+    delete holders[i].rec.favoriteCoach;
+  }
 }
 
 export function resolveDirectorIdentity(ctx: RelationshipsContext, teamId: string): DirectorIdentity {
@@ -310,6 +413,7 @@ export function ensurePlayerFavoriteCoach(
 
   const scoredPool = pool
     .filter((c) => !(hasCoachConflict && curTeamCoach && isSameCoach(c, curTeamCoach)))
+    .filter((c) => countCoachFavorites(db, c.key, p.id) < MAX_FAVORITE_PLAYERS)
     .map((c) => {
       let w = 10 + (stableHash(`${p.id}:${c.key}`) % 45);
       if (p.teamId && c.teamId === p.teamId) w += 28;
@@ -364,44 +468,66 @@ export function getClubFavoritePlayerRecord(ctx: RelationshipsContext, teamId: s
   const db = ctx.getDb();
   ensureRelationshipsStores(db);
   const windowId = getWindowId(ctx);
+  const currentGameDate = getGameDateStr(ctx);
   const dir = resolveDirectorIdentity(ctx, teamId);
-  const raw = db.clubFavoritePlayers[teamId] || null;
+  const rawList = normalizeClubFavoriteList(db.clubFavoritePlayers[teamId]);
   const roster = teamId ? ctx.rosterOf(teamId) : [];
   const rosterSet = new Set(roster.map((p: any) => p.id));
 
-  let current: any = null;
-  let vacated = false;
-  if (raw && raw.playerId) {
+  const items: any[] = [];
+  for (const raw of rawList) {
+    if (!raw?.playerId) continue;
     const pObj = ctx.player(raw.playerId);
-    if (pObj && rosterSet.has(pObj.id)) {
-      current = {
-        ...raw,
-        playerName: pObj.name,
-        pos: pObj.pos,
-        age: pObj.age,
-        benchStreak: Number(raw.benchStreak || 0),
-        fanBonusGivenCount: Number(raw.fanBonusGivenCount || 0),
-      };
-    } else {
-      vacated = true;
-    }
+    if (!pObj || !rosterSet.has(pObj.id)) continue;
+    if (items.some((x) => x.playerId === pObj.id)) continue;
+    const selGameDate =
+      normalizeIsoDate(raw.selectedAtGameDate) ||
+      normalizeIsoDate(raw.selectedAt) ||
+      currentGameDate;
+    const unlockGameDate =
+      normalizeIsoDate(raw.unlockGameDate) ||
+      addGameMonths(selGameDate, FAVORITE_PLAYER_COOLDOWN_MONTHS);
+    const isUnlocked = currentGameDate >= unlockGameDate;
+    items.push({
+      ...raw,
+      playerName: pObj.name,
+      pos: pObj.pos,
+      age: pObj.age,
+      selectedAtGameDate: selGameDate,
+      unlockGameDate,
+      unlockDateRu: formatGameDateRu(unlockGameDate),
+      isUnlocked,
+      remainingText: describeRemainingLock(currentGameDate, unlockGameDate),
+      benchStreak: Number(raw.benchStreak || 0),
+      fanBonusGivenCount: Number(raw.fanBonusGivenCount || 0),
+    });
+    if (items.length >= MAX_FAVORITE_PLAYERS) break;
   }
 
-  const changedInCurrentWindow = Boolean(
-    current &&
-      !vacated &&
-      current.windowId === windowId
-  );
+  const hasFreeSlot = items.length < MAX_FAVORITE_PLAYERS;
+  const anyUnlocked = items.some((x) => x.isUnlocked);
+  const canChange = hasFreeSlot || anyUnlocked;
+  let cooldownReason: string | null = null;
+  if (!canChange && items.length > 0) {
+    const earliest = items
+      .slice()
+      .sort((a, b) => a.unlockGameDate.localeCompare(b.unlockGameDate))[0];
+    cooldownReason = `Выбраны все ${MAX_FAVORITE_PLAYERS}/${MAX_FAVORITE_PLAYERS} любимчиков. Сменить можно только спустя 1,5 игрового года — ближайшая дата: ${earliest.unlockDateRu} (${earliest.remainingText}).`;
+  }
 
   return {
     teamId,
     windowId,
+    currentGameDate,
+    maxFavorites: MAX_FAVORITE_PLAYERS,
+    cooldownMonths: FAVORITE_PLAYER_COOLDOWN_MONTHS,
     director: dir,
-    current,
-    canChange: !changedInCurrentWindow,
-    cooldownReason: changedInCurrentWindow
-      ? "Любимого игрока уже выбирали в этом трансферном окне — сменить выбор можно в следующем окне (или если игрок покинет клуб)."
-      : null,
+    items,
+    current: items[0] || null,
+    activeCount: items.length,
+    hasFreeSlot,
+    canChange,
+    cooldownReason,
   };
 }
 
@@ -486,8 +612,9 @@ export function getPlayerRelationshipsSummary(
 
   let isClubFavoritePlayer: PlayerRelationshipSummary["isClubFavoritePlayer"] = null;
   if (curTeamId) {
-    const favRec = db.clubFavoritePlayers?.[curTeamId];
-    if (favRec && favRec.playerId === p.id) {
+    const favList = normalizeClubFavoriteList(db.clubFavoritePlayers?.[curTeamId]);
+    const favRec = favList.find((x: any) => x.playerId === p.id);
+    if (favRec) {
       const dirName = curDir?.isHuman ? curDir.displayName : String(favRec.directorName || "Гендиректор");
       isClubFavoritePlayer = {
         teamId: curTeamId,
@@ -495,7 +622,7 @@ export function getPlayerRelationshipsSummary(
         directorKey: String(favRec.directorKey || curDir?.directorKey || ""),
         directorName: dirName,
         windowId: String(favRec.windowId || ""),
-        selectedAt: String(favRec.selectedAt || ""),
+        selectedAt: String(favRec.selectedAtGameDate || favRec.selectedAt || ""),
         benchStreak: Number(favRec.benchStreak || 0),
       };
     }
@@ -615,17 +742,21 @@ export function recordCoachBond(
 
   if (existing.score >= 68) {
     if (!rec.favoriteCoach || existing.score >= Number(rec.favoriteCoach.score || 0)) {
-      rec.favoriteCoachDisabled = false;
-      rec.favoriteCoach = {
-        key,
-        id: existing.id,
-        name: existing.name,
-        teamId: coach.teamId || null,
-        teamName: coach.clubName || (coach.teamId ? ctx.tn(coach.teamId) : "Клуб"),
-        score: existing.score,
-        source: reason || "Успешная совместная работа в команде",
-        assignedAt: existing.lastAt,
-      };
+      const alreadyMine = Boolean(rec.favoriteCoach && makeCoachKey(rec.favoriteCoach) === key);
+      const currentCount = countCoachFavorites(db, key, playerId);
+      if (alreadyMine || currentCount < MAX_FAVORITE_PLAYERS) {
+        rec.favoriteCoachDisabled = false;
+        rec.favoriteCoach = {
+          key,
+          id: existing.id,
+          name: existing.name,
+          teamId: coach.teamId || null,
+          teamName: coach.clubName || (coach.teamId ? ctx.tn(coach.teamId) : "Клуб"),
+          score: existing.score,
+          source: reason || "Успешная совместная работа в команде",
+          assignedAt: existing.lastAt,
+        };
+      }
     } else if (rec.favoriteCoach && makeCoachKey(rec.favoriteCoach) === key) {
       rec.favoriteCoach.score = existing.score;
     }
@@ -641,8 +772,8 @@ export function setClubFavoritePlayer(
   ctx: RelationshipsContext,
   teamId: string,
   playerId: string,
-  opts?: { isAdmin?: boolean }
-): { ok: true; record: any; message: string } | { ok: false; error: string } {
+  opts?: { isAdmin?: boolean; replacePlayerId?: string }
+): { ok: true; record: any; items: any[]; message: string } | { ok: false; error: string } {
   const t = ctx.team(teamId);
   if (!t) return { ok: false, error: "Клуб не найден" };
   const roster = ctx.rosterOf(teamId);
@@ -650,33 +781,66 @@ export function setClubFavoritePlayer(
   if (!p) return { ok: false, error: "Можно выбрать только игрока из текущего состава клуба" };
 
   const state = getClubFavoritePlayerRecord(ctx, teamId);
-  if (!state.canChange && !opts?.isAdmin && state.current?.playerId !== playerId) {
-    return {
-      ok: false,
-      error: state.cooldownReason || "Сменить любимого игрока можно будет в следующем трансферном окне",
-    };
-  }
-
-  if (state.current?.playerId === playerId) {
+  const existingItem = state.items.find((x: any) => x.playerId === playerId);
+  if (existingItem) {
     return {
       ok: true,
-      record: state.current,
-      message: `${p.name} уже является вашим любимым игроком клуба.`,
+      record: existingItem,
+      items: state.items,
+      message: `${p.name} уже входит в список ваших любимых игроков (${state.activeCount}/${MAX_FAVORITE_PLAYERS}).`,
     };
   }
 
   const db = ctx.getDb();
   ensureRelationshipsStores(db);
 
-  // Gently cool bond with previous favorite player if replaced while still in squad
-  if (state.current?.playerId && state.current.playerId !== playerId) {
-    const prevP = roster.find((x: any) => x.id === state.current.playerId);
+  const nextItems = state.items.map((x: any) => ({ ...x }));
+  let replacedItem: any = null;
+
+  if (nextItems.length >= MAX_FAVORITE_PLAYERS) {
+    const reqReplaceId = String(opts?.replacePlayerId || "").trim();
+    if (reqReplaceId) {
+      const idx = nextItems.findIndex((x: any) => x.playerId === reqReplaceId);
+      if (idx === -1) {
+        return { ok: false, error: "Указанный для замены любимчик не найден в списке клуба" };
+      }
+      if (!opts?.isAdmin && !nextItems[idx].isUnlocked) {
+        return {
+          ok: false,
+          error: `Сменить любимого игрока «${nextItems[idx].playerName}» можно только спустя 1,5 игрового года — с ${nextItems[idx].unlockDateRu} (${nextItems[idx].remainingText}).`,
+        };
+      }
+      replacedItem = nextItems[idx];
+      nextItems.splice(idx, 1);
+    } else {
+      const unlockedIdx = nextItems.findIndex((x: any) => x.isUnlocked);
+      if (unlockedIdx !== -1) {
+        replacedItem = nextItems[unlockedIdx];
+        nextItems.splice(unlockedIdx, 1);
+      } else if (opts?.isAdmin) {
+        replacedItem = nextItems[0];
+        nextItems.splice(0, 1);
+      } else {
+        return {
+          ok: false,
+          error:
+            state.cooldownReason ||
+            `У клуба уже выбрано максимум ${MAX_FAVORITE_PLAYERS} любимых игрока. Сменить любимчика можно только спустя 1,5 игрового года.`,
+        };
+      }
+    }
+  }
+
+  if (replacedItem?.playerId) {
+    const prevP = roster.find((x: any) => x.id === replacedItem.playerId);
     if (prevP) {
       recordDirectorBond(ctx, teamId, prevP.id, -8, "Гендиректор передал статус любимчика другому игроку");
     }
   }
 
   const nowIso = new Date().toISOString();
+  const selGameDate = state.currentGameDate;
+  const unlockGameDate = addGameMonths(selGameDate, FAVORITE_PLAYER_COOLDOWN_MONTHS);
   const dir = state.director;
   const newRec = {
     teamId,
@@ -686,12 +850,15 @@ export function setClubFavoritePlayer(
     directorName: dir.displayName,
     windowId: state.windowId,
     season: ctx.S(),
+    selectedAtGameDate: selGameDate,
+    unlockGameDate,
     selectedAt: nowIso,
     updatedAt: nowIso,
     benchStreak: 0,
     fanBonusGivenCount: 0,
   };
-  db.clubFavoritePlayers[teamId] = newRec;
+  nextItems.push(newRec);
+  db.clubFavoritePlayers[teamId] = { items: nextItems.slice(0, MAX_FAVORITE_PLAYERS) };
 
   recordDirectorBond(ctx, teamId, p.id, 22, `Выбран любимым игроком гендиректора (${dir.displayName})`);
 
@@ -700,8 +867,8 @@ export function setClubFavoritePlayer(
     id: ctx.uid(),
     teamId,
     type: "club_favorite_player",
-    title: `⭐ Любимый игрок клуба: ${p.name}`,
-    message: `${dir.displayName} сделал ${p.name} лицом проекта и любимым игроком руководства. Это укрепляет лояльность футболиста и подогревает интерес болельщиков при его яркой игре.`,
+    title: `⭐ Любимый игрок клуба (${nextItems.length}/${MAX_FAVORITE_PLAYERS}): ${p.name}`,
+    message: `${dir.displayName} добавил ${p.name} в число любимых игроков руководства (смена возможна через 1,5 игрового года — с ${formatGameDateRu(unlockGameDate)}). Это укрепляет лояльность футболиста и подогревает интерес болельщиков при его яркой игре.`,
     playerId: p.id,
     playerName: p.name,
     createdAt: Date.now(),
@@ -714,7 +881,10 @@ export function setClubFavoritePlayer(
   return {
     ok: true,
     record: newRec,
-    message: `⭐ ${p.name} выбран любимым игроком гендиректора! Лояльность игрока и доверие к вам заметно выросли.`,
+    items: db.clubFavoritePlayers[teamId].items,
+    message: replacedItem
+      ? `⭐ ${p.name} заменил ${replacedItem.playerName} в списке любимых игроков (следующая смена — через 1,5 игрового года, с ${formatGameDateRu(unlockGameDate)}).`
+      : `⭐ ${p.name} добавлен в любимчики гендиректора (${nextItems.length}/${MAX_FAVORITE_PLAYERS})! Следующая смена этого слота — с ${formatGameDateRu(unlockGameDate)}.`,
   };
 }
 
@@ -772,7 +942,7 @@ export function getCoachAdmirers(ctx: RelationshipsContext, coach: any) {
 
   return out
     .sort((a, b) => Number(b.isCurrentClub) - Number(a.isCurrentClub) || b.score - a.score)
-    .slice(0, 18);
+    .slice(0, MAX_FAVORITE_PLAYERS);
 }
 
 export function updateRelationshipsAfterMatch(ctx: RelationshipsContext, f: any, m: any) {
@@ -799,7 +969,7 @@ export function updateRelationshipsAfterMatch(ctx: RelationshipsContext, f: any,
     const coach = ctx.getCoachForTeam(tid);
     const coachValid = coach && !isPlaceholderCoach(coach);
     const dir = resolveDirectorIdentity(ctx, tid);
-    const favRec = db.clubFavoritePlayers?.[tid];
+    const favList = normalizeClubFavoriteList(db.clubFavoritePlayers?.[tid]);
     const starters = new Set<string>(m?.ctx?.lineup?.[side]?.starters || []);
     const bench = new Set<string>(m?.ctx?.lineup?.[side]?.bench || []);
 
@@ -834,14 +1004,15 @@ export function updateRelationshipsAfterMatch(ctx: RelationshipsContext, f: any,
         }
       }
 
-      // 3. Favorite player special match effects
-      if (favRec && favRec.playerId === p.id) {
+      // 3. Favorite player special match effects (up to 2 favorite players per club)
+      const favRec = favList.find((x: any) => x.playerId === p.id);
+      if (favRec) {
         const isStarPerf = (rat !== undefined && rat >= 7.4) || ga >= 1 || motmPid === p.id;
         if ((started || min > 0) && isStarPerf && !lost) {
           favRec.benchStreak = 0;
           recordDirectorBond(ctx, tid, p.id, 4, "Яркий матч в статусе любимчика гендиректора");
 
-          // Subtle Peoples Rating boost (capped at 4 triggers per season to keep balance healthy)
+          // Subtle Peoples Rating boost (capped at 4 triggers per season per favorite slot)
           const fanCount = Number(favRec.fanBonusGivenCount || 0);
           if (fanCount < 4 && db.clubFanRatings?.[tid]) {
             const boost = motmPid === p.id ? 1.4 : 0.9;
@@ -914,11 +1085,21 @@ export function registerRelationshipsRoutes(app: Express, ctx: RelationshipsCont
 
   app.post("/api/club/favorite-player", ctx.needClub, (req: any, res: Response) => {
     const pid = String(req.body?.playerId || "").trim();
+    const replacePid = String(req.body?.replacePlayerId || "").trim();
     if (!pid) return ctx.fail(res, "Не указан игрок", 400);
-    const result = setClubFavoritePlayer(ctx, req.tid, pid, { isAdmin: req.me?.role === "admin" });
+    const result = setClubFavoritePlayer(ctx, req.tid, pid, {
+      isAdmin: req.me?.role === "admin",
+      replacePlayerId: replacePid || undefined,
+    });
     if (!result.ok) return ctx.fail(res, result.error, 400);
     const snap = buildRelationshipsClubSnapshot(ctx, req.tid);
-    res.json({ ok: 1, message: result.message, favoritePlayer: result.record, relationships: snap });
+    res.json({
+      ok: 1,
+      message: result.message,
+      favoritePlayer: result.record,
+      favoritePlayers: result.items,
+      relationships: snap,
+    });
   });
 
   app.post("/api/club/director-name", ctx.needClub, (req: any, res: Response) => {
@@ -940,8 +1121,10 @@ export function registerRelationshipsRoutes(app: Express, ctx: RelationshipsCont
         rel.directorBonds[dir.directorKey].name = name;
       }
     }
-    if (db.clubFavoritePlayers?.[req.tid] && db.clubFavoritePlayers[req.tid].directorKey === dir.directorKey) {
-      db.clubFavoritePlayers[req.tid].directorName = name;
+    for (const fav of normalizeClubFavoriteList(db.clubFavoritePlayers?.[req.tid])) {
+      if (fav.directorKey === dir.directorKey) {
+        fav.directorName = name;
+      }
     }
 
     ctx.save();
@@ -990,6 +1173,7 @@ export function registerRelationshipsRoutes(app: Express, ctx: RelationshipsCont
       };
       rec.coachBonds ||= {};
       rec.coachBonds[picked.key] = { id: picked.id, name: picked.name, score: 80, lastAt: new Date().toISOString() };
+      enforceCoachFavoriteCap(ctx, picked, pid);
     }
 
     ctx.save();

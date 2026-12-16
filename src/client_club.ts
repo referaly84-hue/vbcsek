@@ -334,30 +334,45 @@ async function pgClub(app: any) {
     const moraleBanner = moraleMod ? moraleMod.renderClubMoraleBannerHtml(c) : '';
     const relSnap = c.relationships || null;
     const relCanPickFav = Boolean(relSnap && (relSnap.canChange || isAdmin));
-    const relFavCur = relSnap?.current || null;
+    const relFavItems = Array.isArray(relSnap?.items) ? relSnap.items : (relSnap?.current ? [relSnap.current] : []);
+    const relMaxFav = Number(relSnap?.maxFavorites || 2);
+    const relHasFreeSlot = relFavItems.length < relMaxFav;
     const relationshipsBanner = relSnap ? `
       <div class="panel" style="margin-bottom:14px;padding:12px 16px;background:linear-gradient(180deg,#fffdf7,#ffffff);border:1px solid #fde68a">
         <div class="row sp" style="gap:12px;flex-wrap:wrap;align-items:center">
           <div style="flex:1;min-width:250px">
             <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
-              <b style="font-size:14.5px;color:#0f172a">🤝 Гендиректор и любимый игрок</b>
+              <b style="font-size:14.5px;color:#0f172a">🤝 Гендиректор и любимчики клуба (${relFavItems.length}/${relMaxFav})</b>
               <span class="tag sm" style="background:#eff6ff;color:#1e40af;border-color:#bfdbfe;font-weight:700">
                 👔 ${__cliCtx.e(relSnap.director?.displayName || 'Руководитель клуба')}${relSnap.director?.telegramUsername ? ` (@${__cliCtx.e(String(relSnap.director.telegramUsername).replace(/^@/, ''))})` : ''}
               </span>
               <button type="button" class="btn alt sm" id="btn_edit_director_name" style="padding:2px 8px;min-height:0;font-size:11.5px" title="Указать ваше имя как генерального директора клуба">✏️ Имя</button>
             </div>
             <div class="small" style="margin-top:6px;color:#334155;line-height:1.45">
-              ${relFavCur
-                ? `<span>⭐ <b>Любимый игрок:</b> <a href="javascript:void(0)" data-player-stats="${__cliCtx.e(relFavCur.playerId)}" style="font-weight:800;color:#92400e">${__cliCtx.e(relFavCur.playerName)}</a>${relFavCur.pos ? ` (${__cliCtx.e(relFavCur.pos)})` : ''} — повышенная лояльность, бонус к Народному рейтингу при яркой игре и внимание прессы.${Number(relFavCur.benchStreak || 0) >= 3 ? ` <span style="color:#b91c1c;font-weight:700">(⚠ ${relFavCur.benchStreak} матчей на скамейке!)</span>` : ''}</span>`
-                : `<span class="muted">Любимый игрок клуба пока не выбран — выберите одного футболиста на окно для усиления его лояльности и интереса болельщиков.</span>`}
+              ${relFavItems.length ? `
+                <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+                  ${relFavItems.map((fv: any) => `
+                    <span class="tag sm" style="background:#fef3c7;color:#92400e;border-color:#fcd34d;padding:4px 8px;display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap">
+                      <span>⭐</span>
+                      <a href="javascript:void(0)" data-player-stats="${__cliCtx.e(fv.playerId)}" style="font-weight:800;color:#92400e">${__cliCtx.e(fv.playerName)}</a>
+                      ${fv.pos ? `<span class="muted">(${__cliCtx.e(fv.pos)})</span>` : ''}
+                      ${fv.isUnlocked
+                        ? `<span style="color:#15803d;font-weight:700">· ✅ можно сменить</span>`
+                        : (fv.unlockDateRu ? `<span class="muted" title="Менять любимчика можно только спустя 1,5 игрового года">· 🔒 с ${__cliCtx.e(fv.unlockDateRu)}</span>` : '')}
+                      ${Number(fv.benchStreak || 0) >= 3 ? `<span style="color:#b91c1c;font-weight:700">· ⚠ ${fv.benchStreak} м. на скамейке</span>` : ''}
+                    </span>
+                  `).join('')}
+                </div>
+                <div class="muted" style="font-size:11px;margin-top:4px">Максимум ${relMaxFav} любимчика на клуб. Сменить выбранного любимчика можно только спустя 1,5 игрового года.</div>
+              ` : `<span class="muted">Любимые игроки клуба пока не выбраны — можно выбрать до ${relMaxFav} футболистов (смена каждого возможна через 1,5 игрового года).</span>`}
             </div>
             ${!relSnap.canChange && relSnap.cooldownReason ? `<div class="muted" style="font-size:11px;margin-top:4px">${__cliCtx.e(relSnap.cooldownReason)}</div>` : ''}
           </div>
           <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center">
             <span class="tag sm" style="background:#f0fdf4;color:#15803d;border-color:#86efac" title="Игроки состава, для которых текущий главный тренер — любимый">❤️ За тренера: <b>${Number(relSnap.playersLovingCurrentCoachCount || 0)}</b></span>
             <span class="tag sm" style="background:#eff6ff;color:#1d4ed8;border-color:#bfdbfe" title="Игроки состава, для которых вы — любимый гендиректор">🤝 За гендира: <b>${Number(relSnap.playersLovingCurrentDirectorCount || 0)}</b></span>
-            <button type="button" class="btn sm" id="btn_pick_fav_player" ${!relCanPickFav ? `disabled title="${__cliCtx.e(relSnap.cooldownReason || 'Выбор недоступен до следующего окна')}"` : ''} style="background:#f59e0b;color:#fff;font-weight:700">
-              ${relFavCur ? '⭐ Сменить любимчика' : '⭐ Выбрать любимого игрока'}
+            <button type="button" class="btn sm" id="btn_pick_fav_player" ${!relCanPickFav ? `disabled title="${__cliCtx.e(relSnap.cooldownReason || 'Выбор недоступен')}"` : ''} style="background:#f59e0b;color:#fff;font-weight:700">
+              ${relHasFreeSlot ? `⭐ Выбрать любимчика (${relFavItems.length}/${relMaxFav})` : `⭐ Сменить любимчика (${relFavItems.length}/${relMaxFav})`}
             </button>
           </div>
         </div>
@@ -785,15 +800,65 @@ async function pgClub(app: any) {
     if (moraleMod?.bindCooldownTimers) {
       window.__RPL_MORALE_CD_STOP__ = moraleMod.bindCooldownTimers(cb, c.playerTalkCooldown);
     }
-    const pickFavoritePlayer = async (pid: string) => {
+    const pickFavoritePlayer = async (pid: string, replacePid?: string) => {
       if (!pid) return;
-      const r = await __cliCtx.act(() => __cliCtx.api('/club/favorite-player', withT({ playerId: pid })));
+      const payload: any = { playerId: pid };
+      if (replacePid) payload.replacePlayerId = replacePid;
+      const r = await __cliCtx.act(() => __cliCtx.api('/club/favorite-player', withT(payload)));
       if (!r) return;
       __cliCtx.toast(r.message || 'Любимый игрок клуба выбран');
       pgClub(app);
     };
+    const openFavPickerModal = (preselectPid?: string) => {
+      const favIds = new Set(relFavItems.map((x: any) => x.playerId));
+      const sorted = [...rosterList]
+        .filter((pl: any) => !favIds.has(pl.id))
+        .sort((a: any, b: any) => (gp[a.pos] ?? 9) - (gp[b.pos] ?? 9) || String(a.name).localeCompare(String(b.name), 'ru'));
+      if (!sorted.length) return __cliCtx.toast('Нет доступных игроков в составе для добавления', true);
+      const opts = sorted.map((pl: any) => `<option value="${__cliCtx.e(pl.id)}" ${preselectPid && pl.id === preselectPid ? 'selected' : ''}>${__cliCtx.e(pl.name)} (${__cliCtx.e(pl.pos || '—')}${pl.age ? `, ${pl.age} л.` : ''})</option>`).join('');
+      const replaceBlock = !relHasFreeSlot ? `
+        <div style="margin-top:10px">
+          <label>Кого из текущих любимчиков заменить (${relFavItems.length}/${relMaxFav})</label>
+          <select id="fav_pl_replace">
+            ${relFavItems.map((fv: any) => {
+              const disabledOpt = !fv.isUnlocked && !isAdmin;
+              const label = `${fv.playerName} (${fv.pos || '—'}) — ${fv.isUnlocked ? 'можно сменить' : (isAdmin ? `админ · срок ${fv.unlockDateRu}` : `заблокирован до ${fv.unlockDateRu}`)}`;
+              return `<option value="${__cliCtx.e(fv.playerId)}" ${disabledOpt ? 'disabled' : ''}>${__cliCtx.e(label)}</option>`;
+            }).join('')}
+          </select>
+        </div>` : '';
+      __cliCtx.modal(`<h3>⭐ Любимчики гендиректора (${relFavItems.length}/${relMaxFav})</h3>
+        <p class="small muted" style="margin:0 0 10px">Всего можно иметь до <b>${relMaxFav}</b> любимых игроков. Каждый выбор закрепляется на <b>1,5 игрового года</b> — менять игрока чаще пользователь не может.</p>
+        <label>Новый любимый игрок</label>
+        <select id="fav_pl_sel">${opts}</select>
+        ${replaceBlock}
+        <div class="row sp" style="gap:8px;margin-top:14px">
+          <button type="button" class="btn" id="fav_pl_save" style="background:#f59e0b;color:#fff">Назначить любимчиком</button>
+          <button type="button" class="btn alt" id="fav_pl_cancel">Отмена</button>
+        </div>`, (m: any, close: any) => {
+        m.querySelector('#fav_pl_cancel').onclick = close;
+        m.querySelector('#fav_pl_save').onclick = async () => {
+          const pid = m.querySelector('#fav_pl_sel').value;
+          const rpid = m.querySelector('#fav_pl_replace')?.value || '';
+          if (!pid) return;
+          close();
+          await pickFavoritePlayer(pid, rpid || undefined);
+        };
+      });
+    };
     cb.querySelectorAll('[data-fav-player]').forEach((btn: any) => {
-      btn.onclick = () => pickFavoritePlayer(btn.dataset.favPlayer);
+      btn.onclick = () => {
+        const pid = btn.dataset.favPlayer;
+        if (!pid) return;
+        if (relFavItems.some((x: any) => x.playerId === pid)) {
+          return __cliCtx.toast('Этот игрок уже является вашим любимчиком');
+        }
+        if (relHasFreeSlot) {
+          pickFavoritePlayer(pid);
+        } else {
+          openFavPickerModal(pid);
+        }
+      };
     });
     const dirNameBtn = cb.querySelector('#btn_edit_director_name');
     if (dirNameBtn) {
@@ -822,28 +887,7 @@ async function pgClub(app: any) {
     }
     const pickFavBtn = cb.querySelector('#btn_pick_fav_player');
     if (pickFavBtn) {
-      pickFavBtn.onclick = () => {
-        const sorted = [...rosterList].sort((a: any, b: any) => (gp[a.pos] ?? 9) - (gp[b.pos] ?? 9) || String(a.name).localeCompare(String(b.name), 'ru'));
-        if (!sorted.length) return __cliCtx.toast('В составе пока нет игроков', true);
-        const curPid = relFavCur?.playerId || '';
-        const opts = sorted.map((pl: any) => `<option value="${__cliCtx.e(pl.id)}" ${pl.id === curPid ? 'selected' : ''}>${__cliCtx.e(pl.name)} (${__cliCtx.e(pl.pos || '—')}${pl.age ? `, ${pl.age} л.` : ''})</option>`).join('');
-        __cliCtx.modal(`<h3>⭐ Выбор любимого игрока клуба</h3>
-          <p class="small muted" style="margin:0 0 10px">Вы можете назначить 1 любимого игрока из состава на трансферное окно. Он получит ощутимый прирост доверия и морали, сможет приносить бонус к Народному рейтингу в ярких матчах, но засиживание здорового любимчика на скамейке ухудшит отношения.</p>
-          <label>Игрок состава</label>
-          <select id="fav_pl_sel">${opts}</select>
-          <div class="row sp" style="gap:8px;margin-top:14px">
-            <button type="button" class="btn" id="fav_pl_save" style="background:#f59e0b;color:#fff">Назначить любимчиком</button>
-            <button type="button" class="btn alt" id="fav_pl_cancel">Отмена</button>
-          </div>`, (m: any, close: any) => {
-          m.querySelector('#fav_pl_cancel').onclick = close;
-          m.querySelector('#fav_pl_save').onclick = async () => {
-            const pid = m.querySelector('#fav_pl_sel').value;
-            if (!pid) return;
-            close();
-            await pickFavoritePlayer(pid);
-          };
-        });
-      };
+      pickFavBtn.onclick = () => openFavPickerModal();
     }
     cb.querySelectorAll('[data-edit-pos]').forEach((btn: any) => {
       btn.onclick = () => {

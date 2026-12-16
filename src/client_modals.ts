@@ -613,7 +613,7 @@ function openCoachDetailsModal(coachId: any) {
       const admirers = Array.isArray(data.admirers) ? data.admirers : [];
       const admirersHtml = admirers.length ? `
         <div style="margin-top:16px;padding:11px 13px;border-radius:10px;background:#f8fafc;border:1px solid #e2e8f0">
-          <div style="font-size:12.5px;font-weight:700;color:#0f172a;margin-bottom:8px">❤️ Игроки, для которых это любимый тренер (${admirers.length})</div>
+          <div style="font-size:12.5px;font-weight:700;color:#0f172a;margin-bottom:8px">⭐ Любимчики тренера (${admirers.length}/2)</div>
           <div class="row" style="gap:6px;flex-wrap:wrap">
             ${admirers.map((a: any) => `
               <button type="button" data-player-stats="${__cliCtx.e(a.id)}" data-cm-link class="tag sm" style="cursor:pointer;background:${a.isCurrentClub ? '#f0fdf4' : '#ffffff'};border-color:${a.isCurrentClub ? '#86efac' : '#cbd5e1'};color:#0f172a;padding:4px 8px;display:inline-flex;align-items:center;gap:5px">

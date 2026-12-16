@@ -1651,9 +1651,14 @@ export async function evaluateSeasonTicketDemand(
       peoplesRating: Math.round(Number(fan?.fanPoints || 35)),
       peoplesRatingTrend: fan?.trendLabel || "",
       keyPlayers: teamPlayers,
-      favoritePlayerFace: ctx.getDb?.()?.clubFavoritePlayers?.[teamId]?.playerName
-        ? `${ctx.getDb?.()?.clubFavoritePlayers?.[teamId]?.playerName} (лицо клуба и любимый игрок гендиректора)`
-        : null,
+      favoritePlayerFace: (() => {
+        const rawFav = ctx.getDb?.()?.clubFavoritePlayers?.[teamId];
+        const list = Array.isArray(rawFav?.items) ? rawFav.items : (rawFav?.playerName ? [rawFav] : []);
+        const names = list.map((x: any) => x?.playerName).filter(Boolean);
+        return names.length
+          ? `${names.join(", ")} (лицо клуба и любимчик гендиректора)`
+          : null;
+      })(),
     },
     offer: {
       priceRub,
