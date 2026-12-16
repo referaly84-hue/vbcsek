@@ -7,11 +7,12 @@ export function registerClientLeaders(__cliCtx: any) {
 
 async function pgLeaders(app: any, reqTab?: any, reqComp?: any) {
   const rSeq = __cliCtx.ROUTE_SEQ;
-  if (reqTab && ['ind', 'analytics', 'var_esk', 'attendance', 'records', 'round', 'month', 'season', 'fairplay', 'peoples', 'directors'].includes(reqTab)) {
+  if (reqTab && ['ind', 'analytics', 'var_esk', 'attendance', 'records', 'round', 'month', 'season', 'fairplay', 'peoples'].includes(reqTab)) {
     __cliCtx.LD.tab = reqTab;
   } else if (reqTab && !reqComp && String(reqTab).startsWith('tournament_')) {
     reqComp = reqTab;
   }
+  if (__cliCtx.LD.tab === 'directors') __cliCtx.LD.tab = 'ind';
   if (reqComp) {
     const nextComp = decodeURIComponent(String(reqComp));
     if (nextComp && nextComp !== __cliCtx.LD.comp) {
@@ -29,7 +30,6 @@ async function pgLeaders(app: any, reqTab?: any, reqComp?: any) {
   let tabContent = '';
   let stadiumActMod: any = null;
   let advStatsMod: any = null;
-  let directorsData: any = null;
 
   try {
   if (__cliCtx.LD.tab === 'ind') {
@@ -985,24 +985,6 @@ async function pgLeaders(app: any, reqTab?: any, reqComp?: any) {
   } else if (__cliCtx.LD.tab === 'peoples') {
     stadiumActMod = await __cliCtx.ensureStadiumAct();
     tabContent = `<div id="ld_peoples_host"><div class="panel"><div class="empty">Загрузка Народного рейтинга клубов…</div></div></div>`;
-  } else if (__cliCtx.LD.tab === 'directors') {
-    directorsData = await __cliCtx.api('/directors');
-    const dirList = Array.isArray(directorsData?.directors) ? directorsData.directors : [];
-    const curQ = String(__cliCtx.LD.dirSearch || '');
-    const favTotal = dirList.reduce((acc: number, row: any) => acc + (Array.isArray(row.favoritePlayers) ? row.favoritePlayers.length : 0), 0);
-    tabContent = `
-      <div class="panel">
-        <div class="row sp" style="gap:12px;flex-wrap:wrap;align-items:center;margin-bottom:12px">
-          <div>
-            <h3 style="margin:0;font-size:17px">👔 Генеральные директора и их любимчики</h3>
-            <div class="muted small" style="margin-top:3px">Сезон ${__cliCtx.e(directorsData?.season || '')} · Руководителей: <b>${dirList.length}</b> · Выбрано любимчиков: <b>${favTotal}</b>. Нажмите на гендиректора для подробной статистики.</div>
-          </div>
-          <div class="row" style="gap:8px;align-items:center">
-            <input id="ld_dir_search" type="search" value="${__cliCtx.e(curQ)}" placeholder="Поиск по имени, @нику, клубу или любимчику…" style="min-width:250px;padding:7px 11px;border:1.5px solid var(--line);border-radius:8px;background:var(--soft);font-size:13px">
-          </div>
-        </div>
-        <div id="ld_dir_table_host"></div>
-      </div>`;
   }
   } catch (err: any) {
     tabContent = `<div class="panel warn" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap"><span>Не удалось загрузить статистику: ${__cliCtx.e(err?.message || 'ошибка сервера')}</span><button type="button" class="btn sm" id="ld_retry_btn">Повторить</button></div>`;
@@ -1066,7 +1048,6 @@ async function pgLeaders(app: any, reqTab?: any, reqComp?: any) {
     <button data-ltab="attendance" class="${__cliCtx.LD.tab === 'attendance' ? 'on' : ''}">🏟️ Посещаемость</button>
     <button data-ltab="peoples" class="${__cliCtx.LD.tab === 'peoples' ? 'on' : ''}">🔥 Народный рейтинг</button>
     <button data-ltab="fairplay" class="${__cliCtx.LD.tab === 'fairplay' ? 'on' : ''}">🌿 Фэйр-плей</button>
-    <button data-ltab="directors" class="${__cliCtx.LD.tab === 'directors' ? 'on' : ''}">👔 Гендиректора</button>
     <button data-ltab="season" class="${__cliCtx.LD.tab === 'season' ? 'on' : ''}">🎖️ Итоги сезона</button>
     <button data-ltab="records" class="${__cliCtx.LD.tab === 'records' ? 'on' : ''}">🏆 Книга рекордов</button>
   </div>
@@ -1213,100 +1194,6 @@ async function pgLeaders(app: any, reqTab?: any, reqComp?: any) {
         showAllComps: prShowAll,
         canToggleAll: !isNonLeague,
         onToggleAllComps: () => { __cliCtx.LD.peoplesAll = !__cliCtx.LD.peoplesAll; pgLeaders(app); }
-      });
-    }
-  }
-
-  if (__cliCtx.LD.tab === 'directors' && directorsData) {
-    const tableHost = app.querySelector('#ld_dir_table_host');
-    const searchInp = app.querySelector('#ld_dir_search');
-    const allDirs = Array.isArray(directorsData.directors) ? directorsData.directors : [];
-    const renderDirectorsRows = () => {
-      if (!tableHost) return;
-      const q = String(__cliCtx.LD.dirSearch || '').trim().toLowerCase();
-      const filtered = !q ? allDirs : allDirs.filter((row: any) => {
-        const d = row.director || {};
-        const favs = Array.isArray(row.favoritePlayers) ? row.favoritePlayers : [];
-        const hay = [
-          d.displayName,
-          d.telegramUsername ? '@' + String(d.telegramUsername).replace(/^@/, '') : '',
-          d.currentTeamName,
-          ...(favs.map((f: any) => f.name || ''))
-        ].filter(Boolean).join(' ').toLowerCase();
-        return hay.includes(q);
-      });
-      if (!filtered.length) {
-        tableHost.innerHTML = `<div class="empty">${q ? 'По вашему запросу руководители или любимчики не найдены.' : 'Активных генеральных директоров пока нет.'}</div>`;
-        return;
-      }
-      tableHost.innerHTML = `
-        <div class="wrap">
-          <table style="font-size:13px">
-            <thead>
-              <tr>
-                <th>#</th>
-                <th class="l">Гендиректор</th>
-                <th class="l">Клуб</th>
-                <th class="l">Любимчики (до 2)</th>
-                <th>И</th>
-                <th>В-Н-П</th>
-                <th>О/и</th>
-                <th>% поб.</th>
-                <th title="Согласованные входящие и исходящие трансферы">Трансф.</th>
-                <th title="Сколько игроков считают его любимым гендиректором (доверие от 60)">🤝</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${filtered.map((row: any, idx: number) => {
-                const d = row.director || {};
-                const t = row.totals || {};
-                const mg = row.management || {};
-                const ls = row.leagueStanding || null;
-                const favs = Array.isArray(row.favoritePlayers) ? row.favoritePlayers : [];
-                const initialLetter = String(d.displayName || 'Г').trim().charAt(0).toUpperCase() || 'Г';
-                const ava = d.photoUrl
-                  ? `<img src="${__cliCtx.e(d.photoUrl)}" alt="" style="width:28px;height:28px;border-radius:50%;object-fit:cover;flex-shrink:0">`
-                  : `<span style="width:28px;height:28px;border-radius:50%;background:#eff6ff;border:1px solid #bfdbfe;color:#1e40af;display:inline-flex;align-items:center;justify-content:center;font-weight:800;font-size:12px;flex-shrink:0">${__cliCtx.e(initialLetter)}</span>`;
-                const favHtml = favs.length
-                  ? `<div style="display:flex;flex-wrap:wrap;gap:4px">${favs.map((f: any) => `<button type="button" data-player-stats="${__cliCtx.e(f.id)}" class="tag sm" style="cursor:pointer;background:#fef3c7;color:#92400e;border-color:#fcd34d;font-weight:700">⭐ ${__cliCtx.e(f.name)}${f.pos ? ` <span class="muted">(${__cliCtx.e(f.pos)})</span>` : ''}</button>`).join('')}</div>`
-                  : `<span class="muted">—</span>`;
-                return `
-                  <tr>
-                    <td><b>${idx + 1}</b></td>
-                    <td class="l">
-                      <div class="row" style="gap:8px;align-items:center">
-                        ${ava}
-                        <div>
-                          <button type="button" data-director-stats="${__cliCtx.e(d.directorKey)}" style="background:none;border:0;padding:0;margin:0;cursor:pointer;font:inherit;font-weight:700;color:#1d4ed8;text-align:left;text-decoration:underline;text-decoration-style:dotted;text-underline-offset:2px">${__cliCtx.e(d.displayName || 'Гендиректор')}</button>
-                          ${d.telegramUsername ? `<div class="muted" style="font-size:11px">@${__cliCtx.e(String(d.telegramUsername).replace(/^@/, ''))}</div>` : (!d.isHuman ? `<div class="muted" style="font-size:11px">ИИ-управление</div>` : '')}
-                        </div>
-                      </div>
-                    </td>
-                    <td class="l">
-                      <div class="row" style="gap:6px;align-items:center;flex-wrap:wrap">
-                        ${d.currentTeamLogo ? `<img class="t-logo sm" src="${d.currentTeamLogo}" alt="" style="width:18px;height:18px">` : ''}
-                        ${d.currentTeamId ? `<a href="#/team/${__cliCtx.e(d.currentTeamId)}" style="font-weight:600;color:inherit;text-decoration:none">${__cliCtx.e(d.currentTeamName || 'Клуб')}</a>` : `<span class="muted">—</span>`}
-                        ${ls ? `<span class="tag sm" style="background:#eff6ff;color:#1e40af;border-color:#bfdbfe">${ls.pos} м · ${ls.pts} очк.</span>` : ''}
-                      </div>
-                    </td>
-                    <td class="l">${favHtml}</td>
-                    <td>${t.games || 0}</td>
-                    <td style="white-space:nowrap"><b style="color:#15803d">${t.wins || 0}</b>-${t.draws || 0}-<b style="color:#b91c1c">${t.losses || 0}</b></td>
-                    <td><b>${t.games > 0 ? Number(t.ppg || 0).toFixed(2) : '—'}</b></td>
-                    <td>${t.games > 0 ? `${t.winRate || 0}%` : '—'}</td>
-                    <td>${mg.transfersTotal || 0}</td>
-                    <td><b>${row.admirersTotal || 0}</b></td>
-                  </tr>`;
-              }).join('')}
-            </tbody>
-          </table>
-        </div>`;
-    };
-    renderDirectorsRows();
-    if (searchInp) {
-      searchInp.addEventListener('input', () => {
-        __cliCtx.LD.dirSearch = searchInp.value;
-        renderDirectorsRows();
       });
     }
   }

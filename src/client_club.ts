@@ -101,6 +101,11 @@ async function pgClub(app: any) {
       </div>
       <button type="button" class="btn sm ${__cliCtx.CT === 'family' ? 'on' : ''}" id="btn_fam_quick_open" style="white-space:nowrap">🔄 Перевод игроков</button>
     </div>` : '';
+  const topRelSnap = c.relationships || null;
+  const topDir = topRelSnap?.director || null;
+  const topFavItems = Array.isArray(topRelSnap?.items) ? topRelSnap.items : (topRelSnap?.current ? [topRelSnap.current] : []);
+  const topMaxFav = Number(topRelSnap?.maxFavorites || 2);
+  const topDirKey = topDir?.directorKey || ('club_' + c.team.id);
   app.innerHTML = `
   <div class="panel club-hero">
     ${logo ? `<img class="t-logo xl" src="${logo}" alt="${__cliCtx.e(c.team.name)}"/>` : ''}
@@ -119,6 +124,22 @@ async function pgClub(app: any) {
         <span class="tag" style="background:${(c.budget || 0) < 0 ? '#fee2e2' : '#fef3c7'};color:${(c.budget || 0) < 0 ? '#991b1b' : '#92400e'};font-weight:800">💰 Бюджет: ${__cliCtx.e(c.formattedBudget || ((c.budget || 0) < 0 ? '-€' + Math.abs(Math.round(c.budget || 0)).toLocaleString('ru-RU') : '€' + Math.round(c.budget || 0).toLocaleString('ru-RU')))}</span>
       </div>
       <h1 style="margin:0">${__cliCtx.e(c.team.name)}</h1>
+      <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
+        <span class="tag sm" style="background:#eff6ff;color:#1e40af;border-color:#bfdbfe;font-weight:700">👔 Генеральный директор</span>
+        ${topDir?.isHuman ? `
+          <button type="button" data-director-stats="${__cliCtx.e(topDirKey)}" style="background:none;border:0;padding:0;margin:0;cursor:pointer;font:inherit;font-size:15px;font-weight:800;color:#1d4ed8;text-decoration:underline;text-decoration-style:dotted;text-underline-offset:3px" title="Открыть досье и статистику генерального директора">${__cliCtx.e(topDir.displayName || 'Руководитель клуба')}</button>
+          ${topDir.telegramUsername ? `<span class="muted small">@${__cliCtx.e(String(topDir.telegramUsername).replace(/^@/, ''))}</span>` : ''}
+          <button type="button" class="btn alt sm" data-director-stats="${__cliCtx.e(topDirKey)}" style="padding:2px 8px;min-height:0;font-size:11.5px" title="Открыть статистику генерального директора">📊 Статистика</button>
+          <button type="button" class="btn alt sm" id="btn_edit_director_name_top" style="padding:2px 8px;min-height:0;font-size:11.5px" title="Указать ваше имя как генерального директора клуба">✏️ Имя</button>
+        ` : `<span class="muted small" style="font-weight:600">ИИ-управление (владелец не назначен)</span>`}
+        ${topFavItems.length ? `
+          <span class="muted small">·</span>
+          <span class="small" style="display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap">
+            <span class="muted">Любимчики (${topFavItems.length}/${topMaxFav}):</span>
+            ${topFavItems.map((fv: any) => `<button type="button" data-player-stats="${__cliCtx.e(fv.playerId)}" class="tag sm" style="cursor:pointer;background:#fef3c7;color:#92400e;border-color:#fcd34d;font-weight:700">⭐ ${__cliCtx.e(fv.playerName)}</button>`).join('')}
+          </span>
+        ` : ''}
+      </div>
     </div>
     ${__cliCtx.S.me.role === 'admin' ? `<select id="tsel" style="max-width:240px">${(__cliCtx.S.st?.teams || []).map((t: any) => `<option value="${t.id}" ${t.id === __cliCtx.CLUB_TID ? 'selected' : ''}>${__cliCtx.e(t.name)} (${__cliCtx.e(__cliCtx.compName(t.comp))})</option>`).join('')}</select>` : ''}
   </div>
@@ -205,6 +226,29 @@ async function pgClub(app: any) {
   </div>
   <div id="cb"></div>`;
 
+  const openDirectorNameModal = () => {
+    const curName = topRelSnap?.director?.displayName || '';
+    __cliCtx.modal(`<h3>👔 Имя генерального директора</h3>
+      <p class="small muted" style="margin:0 0 10px">Под этим именем вы будете отображаться во вкладке «Клуб» и в профилях футболистов как их любимый или знакомый гендиректор.</p>
+      <label>Имя / никнейм</label>
+      <input id="dir_name_inp" maxlength="60" value="${__cliCtx.e(curName)}" placeholder="Например: Алексей Иванов">
+      <div class="row sp" style="gap:8px;margin-top:14px">
+        <button type="button" class="btn" id="dir_name_save">Сохранить</button>
+        <button type="button" class="btn alt" id="dir_name_cancel">Отмена</button>
+      </div>`, (m: any, close: any) => {
+      m.querySelector('#dir_name_cancel').onclick = close;
+      m.querySelector('#dir_name_save').onclick = async () => {
+        const v = String(m.querySelector('#dir_name_inp').value || '').trim();
+        if (v.length < 2) return __cliCtx.toast('Введите имя (минимум 2 символа)', true);
+        const r = await __cliCtx.act(() => __cliCtx.api('/club/director-name', withT({ displayName: v })));
+        if (!r) return;
+        __cliCtx.toast(r.message || 'Имя гендиректора обновлено');
+        close();
+        pgClub(app);
+      };
+    });
+  };
+  __cliCtx.$('#btn_edit_director_name_top') && (__cliCtx.$('#btn_edit_director_name_top').onclick = openDirectorNameModal);
   __cliCtx.$('#tsel') && (__cliCtx.$('#tsel').onchange = (ev: any) => { __cliCtx.CLUB_TID = ev.target.value; __cliCtx.refreshCornerLocksState(); pgClub(app); });
   __cliCtx.$('#btn_edit_club_rep') && (__cliCtx.$('#btn_edit_club_rep').onclick = () => __cliCtx.openClubReputationModal({
     team: c.team,
@@ -863,28 +907,7 @@ async function pgClub(app: any) {
     });
     const dirNameBtn = cb.querySelector('#btn_edit_director_name');
     if (dirNameBtn) {
-      dirNameBtn.onclick = () => {
-        const curName = relSnap?.director?.displayName || '';
-        __cliCtx.modal(`<h3>👔 Имя генерального директора</h3>
-          <p class="small muted" style="margin:0 0 10px">Под этим именем вы будете отображаться в профилях футболистов как их любимый или знакомый гендиректор.</p>
-          <label>Имя / никнейм</label>
-          <input id="dir_name_inp" maxlength="60" value="${__cliCtx.e(curName)}" placeholder="Например: Алексей Иванов">
-          <div class="row sp" style="gap:8px;margin-top:14px">
-            <button type="button" class="btn" id="dir_name_save">Сохранить</button>
-            <button type="button" class="btn alt" id="dir_name_cancel">Отмена</button>
-          </div>`, (m: any, close: any) => {
-          m.querySelector('#dir_name_cancel').onclick = close;
-          m.querySelector('#dir_name_save').onclick = async () => {
-            const v = String(m.querySelector('#dir_name_inp').value || '').trim();
-            if (v.length < 2) return __cliCtx.toast('Введите имя (минимум 2 символа)', true);
-            const r = await __cliCtx.act(() => __cliCtx.api('/club/director-name', withT({ displayName: v })));
-            if (!r) return;
-            __cliCtx.toast(r.message || 'Имя гендиректора обновлено');
-            close();
-            pgClub(app);
-          };
-        });
-      };
+      dirNameBtn.onclick = openDirectorNameModal;
     }
     const pickFavBtn = cb.querySelector('#btn_pick_fav_player');
     if (pickFavBtn) {

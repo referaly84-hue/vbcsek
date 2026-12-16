@@ -49,7 +49,7 @@ async function renderTeamStatsView(container: any, teamId: any, opts: any = {}) 
     return;
   }
 
-  const { team, period, activeMonth, activeSeason, activeComp, availableMonths, availableSeasons, availableComps, overview: ov, players, leaders, directorSummary } = data;
+  const { team, period, activeMonth, activeSeason, activeComp, availableMonths, availableSeasons, availableComps, overview: ov, players, leaders } = data;
   const periodMatches = Array.isArray(data.recentMatches) ? data.recentMatches : [];
   const allLatestMatches = Array.isArray(data.latestTeamMatches) ? data.latestTeamMatches : [];
   const displayMatches = periodMatches.length ? periodMatches : allLatestMatches;
@@ -110,24 +110,6 @@ async function renderTeamStatsView(container: any, teamId: any, opts: any = {}) 
               Главный тренер: <b>${__cliCtx.e(team.coach?.name || 'Не назначен')}</b>
               ${team.budget ? ` · Бюджет: <b>€${(team.budget).toLocaleString('ru-RU')}</b>` : ''}
             </div>
-            ${(() => {
-              const dir = directorSummary?.director || null;
-              const favs = Array.isArray(directorSummary?.favoritePlayers) ? directorSummary.favoritePlayers : [];
-              const dirKey = dir?.directorKey || ('club_' + team.id);
-              const dirNameHtml = dir?.isHuman
-                ? `<button type="button" data-director-stats="${__cliCtx.e(dirKey)}" style="background:none;border:0;padding:0;margin:0;cursor:pointer;font:inherit;font-weight:700;color:#1d4ed8;text-decoration:underline;text-decoration-style:dotted;text-underline-offset:2px">${__cliCtx.e(dir.displayName || 'Гендиректор')}</button>${dir.telegramUsername ? ` <span class="muted">(@${__cliCtx.e(String(dir.telegramUsername).replace(/^@/, ''))})</span>` : ''}`
-                : `<span class="muted">ИИ-управление</span>`;
-              const favHtml = favs.length
-                ? favs.map((fv: any) => `<button type="button" data-player-stats="${__cliCtx.e(fv.id)}" class="tag sm" style="cursor:pointer;background:#fef3c7;color:#92400e;border-color:#fcd34d;font-weight:700">⭐ ${__cliCtx.e(fv.name)}${fv.pos ? ` (${__cliCtx.e(fv.pos)})` : ''}</button>`).join(' ')
-                : `<span class="muted">не выбраны</span>`;
-              return `
-                <div class="muted small" style="margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                  <span>Гендиректор: ${dirNameHtml}</span>
-                  ${dir?.isHuman ? `<button type="button" class="btn alt sm" data-director-stats="${__cliCtx.e(dirKey)}" style="padding:1px 7px;min-height:0;font-size:11px">📊 Статистика гендиректора</button>` : ''}
-                  <span>·</span>
-                  <span>Любимчики гендира: ${favHtml}</span>
-                </div>`;
-            })()}
           </div>
         </div>
 
