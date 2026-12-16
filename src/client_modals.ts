@@ -330,7 +330,11 @@ function openPlayerDetailsModal(playerId: any) {
             <span style="font-size:12px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:.03em">🤝 Личные симпатии и связи</span>
             <div class="row" style="gap:6px;align-items:center;flex-wrap:wrap">
               ${isClubFav
-                ? `<span class="tag sm" style="background:#fef3c7;color:#92400e;border-color:#fcd34d;font-weight:700">⭐ Любимый игрок гендиректора (${__cliCtx.e(isClubFav.directorName || 'Клуб')})</span>`
+                ? `<span class="tag sm" style="background:#fef3c7;color:#92400e;border-color:#fcd34d;font-weight:700">⭐ Любимый игрок гендиректора (${
+                    (isClubFav.directorKey || p.teamId)
+                      ? `<button type="button" data-director-stats="${__cliCtx.e(isClubFav.directorKey || ('club_' + p.teamId))}" data-pm-link style="background:none;border:0;padding:0;margin:0;cursor:pointer;font:inherit;font-weight:800;color:#92400e;text-decoration:underline;text-decoration-style:dotted;text-underline-offset:2px">${__cliCtx.e(isClubFav.directorName || 'Клуб')}</button>`
+                      : __cliCtx.e(isClubFav.directorName || 'Клуб')
+                  })</span>`
                 : (canTalkToPlayer ? `<button type="button" class="btn alt sm" id="pm_set_fav_player" style="border-color:#fcd34d;color:#92400e;background:#fffbeb;font-weight:700">⭐ Сделать любимым игроком</button>` : '')}
             </div>
           </div>
@@ -354,7 +358,9 @@ function openPlayerDetailsModal(playerId: any) {
               <div style="font-size:11px;font-weight:700;color:#64748b;text-transform:uppercase">Любимый гендиректор</div>
               ${favDir ? `
                 <div style="margin-top:4px;font-size:13.5px;font-weight:700;color:#0f172a;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                  <span>${__cliCtx.e(favDir.name)}</span>
+                  ${favDir.directorKey
+                    ? `<button type="button" data-director-stats="${__cliCtx.e(favDir.directorKey)}" data-pm-link style="background:none;border:0;padding:0;margin:0;cursor:pointer;font:inherit;font-weight:700;color:#1d4ed8;text-decoration:underline;text-decoration-style:dotted;text-underline-offset:3px">${__cliCtx.e(favDir.name)}</button>`
+                    : `<span>${__cliCtx.e(favDir.name)}</span>`}
                   ${favDir.telegramUsername ? `<span class="muted" style="font-size:11.5px;font-weight:500">@${__cliCtx.e(String(favDir.telegramUsername).replace(/^@/, ''))}</span>` : ''}
                   ${favDir.isCurrentClubDirector ? `<span class="tag sm" style="background:#dcfce7;color:#15803d;border-color:#86efac;font-weight:700">Текущий гендир</span>` : ''}
                 </div>
@@ -364,7 +370,9 @@ function openPlayerDetailsModal(playerId: any) {
                 ${Array.isArray(favDir.reasons) && favDir.reasons.length ? `<div class="muted" style="font-size:11px;margin-top:2px">${__cliCtx.e(favDir.reasons[0])}</div>` : ''}
               ` : (curDirBond ? `
                 <div style="margin-top:4px;font-size:12.5px;color:#334155">
-                  Отношения с <b>${__cliCtx.e(curDirBond.name)}</b>: <b>${Number(curDirBond.score || 50)}/100</b>
+                  Отношения с ${curDirBond.directorKey
+                    ? `<button type="button" data-director-stats="${__cliCtx.e(curDirBond.directorKey)}" data-pm-link style="background:none;border:0;padding:0;margin:0;cursor:pointer;font:inherit;font-weight:700;color:#1d4ed8;text-decoration:underline;text-decoration-style:dotted;text-underline-offset:3px">${__cliCtx.e(curDirBond.name)}</button>`
+                    : `<b>${__cliCtx.e(curDirBond.name)}</b>`}: <b>${Number(curDirBond.score || 50)}/100</b>
                 </div>
                 <div class="muted" style="font-size:11px;margin-top:3px">Чтобы стать любимым гендиректором (от 60), проводите личные беседы, поощряйте премиями и побеждайте вместе.</div>
               ` : `<div class="muted" style="font-size:12px;margin-top:4px">Пока не сформирован (требуется реальный руководитель клуба).</div>`)}
@@ -698,6 +706,226 @@ document.addEventListener('click', (ev: any) => {
   ev.preventDefault();
   const cid = trg.getAttribute('data-coach-stats');
   if (cid) openCoachDetailsModal(cid);
+});
+function openDirectorDetailsModal(directorKey: any) {
+  if (!directorKey) return;
+  __cliCtx.modal('<div class="muted" style="padding:18px 8px;text-align:center">⏳ Загрузка статистики генерального директора…</div>', async (mEl: any, close: any) => {
+    const card = mEl.firstElementChild;
+    if (card) card.style.maxWidth = '820px';
+    try {
+      const data = await __cliCtx.api('/director/' + encodeURIComponent(directorKey) + '/stats');
+      if (!mEl.isConnected) return;
+      const d = data.director || {};
+      const t = data.totals || {};
+      const allT = data.allTimeTotals || {};
+      const mg = data.management || {};
+      const ls = data.leagueStanding || null;
+      const favs = Array.isArray(data.favoritePlayers) ? data.favoritePlayers : [];
+      const admirers = Array.isArray(data.admirers) ? data.admirers : [];
+      const byComp = Array.isArray(data.byComp) ? data.byComp : [];
+      const matches = Array.isArray(data.recentMatches) ? data.recentMatches : [];
+      const maxFav = Number(data.maxFavorites || 2);
+
+      const mkStatBox = (lbl: any, val: any, sub: any = '', hi: any = false) => `
+        <div style="background:${hi ? '#f0fdf4' : '#f8fafc'};border:1px solid ${hi ? '#86efac' : '#e2e8f0'};border-radius:8px;padding:9px 10px;text-align:center">
+          <div style="font-size:18px;font-weight:800;color:${hi ? '#15803d' : '#0f172a'};line-height:1.2">${val}</div>
+          <div style="font-size:11px;color:#64748b;margin-top:3px;font-weight:600">${__cliCtx.e(lbl)}</div>
+          ${sub ? `<div style="font-size:10.5px;color:#94a3b8;margin-top:1px">${__cliCtx.e(sub)}</div>` : ''}
+        </div>`;
+
+      const kpiHtml = [
+        mkStatBox('Матчи', t.games || 0, allT.games > t.games ? `всего: ${allT.games}` : ''),
+        mkStatBox('Победы', t.wins || 0, t.games > 0 ? `${t.winRate || 0}% игр` : '', (t.wins || 0) > 0),
+        mkStatBox('Ничьи / Пораж.', `${t.draws || 0} / ${t.losses || 0}`),
+        mkStatBox('Очки за игру', t.games > 0 ? Number(t.ppg || 0).toFixed(2) : '—', `${t.points || 0} очк.`, (t.ppg || 0) >= 1.7),
+        mkStatBox('Мячи (З : П)', `${t.gf || 0} : ${t.ga || 0}`, `разн. ${t.gd > 0 ? '+' + t.gd : (t.gd || 0)}`),
+        mkStatBox('Сухие матчи', t.cleanSheets || 0, t.games > 0 ? `${Math.round(((t.cleanSheets || 0) / t.games) * 100)}% игр` : ''),
+        mkStatBox('Трансферы', mg.transfersTotal || 0, `+${mg.transfersIn || 0} прих. / -${mg.transfersOut || 0} ух.`),
+        mkStatBox('За гендира', data.admirersTotal || 0, 'игроков с дов. ≥60', (data.admirersTotal || 0) > 0)
+      ].join('');
+
+      const favsHtml = `
+        <div style="margin-top:16px;padding:12px 14px;border-radius:10px;background:linear-gradient(180deg,#fffdf7,#ffffff);border:1px solid #fde68a">
+          <div style="font-size:12.5px;font-weight:700;color:#92400e;margin-bottom:8px">⭐ Любимчики гендиректора (${favs.length}/${maxFav})</div>
+          ${favs.length ? `
+            <div class="row" style="gap:8px;flex-wrap:wrap">
+              ${favs.map((f: any) => `
+                <div style="background:#fef3c7;border:1px solid #fcd34d;border-radius:8px;padding:6px 10px;display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12.5px">
+                  <span class="muted" style="font-weight:700">${__cliCtx.e(f.pos || '')}</span>
+                  <button type="button" data-player-stats="${__cliCtx.e(f.id)}" data-dm-link style="background:none;border:0;padding:0;margin:0;cursor:pointer;font:inherit;font-weight:800;color:#92400e;text-decoration:underline;text-decoration-style:dotted;text-underline-offset:2px">${__cliCtx.e(f.name)}</button>
+                  ${f.teamName ? `<span class="muted" style="font-size:11.5px">(${__cliCtx.e(f.teamName)})</span>` : ''}
+                  ${f.isUnlocked
+                    ? `<span style="color:#15803d;font-weight:700;font-size:11px">· ✅ можно сменить</span>`
+                    : (f.unlockDateRu ? `<span class="muted" style="font-size:11px">· 🔒 до ${__cliCtx.e(f.unlockDateRu)}</span>` : '')}
+                  ${Number(f.benchStreak || 0) >= 3 ? `<span style="color:#b91c1c;font-weight:700;font-size:11px">· ⚠ ${f.benchStreak} м. на скамейке</span>` : ''}
+                </div>
+              `).join('')}
+            </div>
+          ` : `<div class="muted small">Любимчики клуба пока не выбраны.</div>`}
+        </div>`;
+
+      const admirersHtml = `
+        <div style="margin-top:12px;padding:11px 13px;border-radius:10px;background:#f8fafc;border:1px solid #e2e8f0">
+          <div style="font-size:12.5px;font-weight:700;color:#0f172a;margin-bottom:8px">🤝 Игроки, для которых это любимый гендиректор (${data.admirersTotal || 0})</div>
+          ${admirers.length ? `
+            <div class="row" style="gap:6px;flex-wrap:wrap">
+              ${admirers.map((a: any) => `
+                <button type="button" data-player-stats="${__cliCtx.e(a.id)}" data-dm-link class="tag sm" style="cursor:pointer;background:${a.isCurrentClub ? '#f0fdf4' : '#ffffff'};border-color:${a.isCurrentClub ? '#86efac' : '#cbd5e1'};color:#0f172a;padding:4px 8px;display:inline-flex;align-items:center;gap:5px">
+                  <span class="muted" style="font-weight:700">${__cliCtx.e(a.pos || '')}</span>
+                  <b>${__cliCtx.e(a.name)}</b>
+                  <span class="muted">(${__cliCtx.e(a.teamName || 'Св. агент')})</span>
+                  <span style="color:#15803d;font-weight:700">${Number(a.score || 0)}</span>
+                </button>
+              `).join('')}
+            </div>
+          ` : `<div class="muted small">Пока ни у одного футболиста доверие не достигло отметки 60/100.</div>`}
+        </div>`;
+
+      const compTableHtml = byComp.length ? `
+        <div style="margin-top:16px">
+          <h4 style="margin:0 0 8px;font-size:13.5px;color:#0f172a">🏆 По турнирам (${__cliCtx.e(data.season || '')})</h4>
+          <div class="wrap">
+            <table style="font-size:12.5px">
+              <thead>
+                <tr>
+                  <th class="l">Турнир</th>
+                  <th>И</th>
+                  <th>В</th>
+                  <th>Н</th>
+                  <th>П</th>
+                  <th>Мячи</th>
+                  <th>Сух.</th>
+                  <th>Очки</th>
+                  <th>О/и</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${byComp.map((x: any) => `<tr>
+                  <td class="l"><b>${__cliCtx.e(x.compName)}</b></td>
+                  <td>${x.games}</td>
+                  <td style="color:#15803d;font-weight:700">${x.wins}</td>
+                  <td>${x.draws}</td>
+                  <td style="color:#b91c1c">${x.losses}</td>
+                  <td>${x.gf}:${x.ga}</td>
+                  <td>${x.cleanSheets}</td>
+                  <td><b>${x.points}</b></td>
+                  <td>${Number(x.ppg || 0).toFixed(2)}</td>
+                </tr>`).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>` : '';
+
+      const matchesTableHtml = matches.length ? `
+        <div style="margin-top:16px">
+          <h4 style="margin:0 0 8px;font-size:13.5px;color:#0f172a">📋 Последние матчи при гендиректоре (${matches.length})</h4>
+          <div class="wrap" style="max-height:260px;overflow:auto;border:1px solid var(--line);border-radius:8px">
+            <table style="font-size:12px">
+              <thead>
+                <tr>
+                  <th class="l">Дата / Турнир</th>
+                  <th class="l">Матч</th>
+                  <th>Исход</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${matches.map((m: any) => {
+                  const badge = m.result === 'W'
+                    ? '<span class="tag sm" style="background:#dcfce7;color:#15803d;font-weight:700">Победа</span>'
+                    : (m.result === 'D'
+                      ? '<span class="tag sm" style="background:#fef3c7;color:#92400e;font-weight:700">Ничья</span>'
+                      : '<span class="tag sm" style="background:#fee2e2;color:#b91c1c;font-weight:700">Поражение</span>');
+                  return `<tr>
+                    <td class="l" style="white-space:nowrap">
+                      <div style="font-weight:600">${__cliCtx.e(m.date || '—')}</div>
+                      <div class="muted" style="font-size:11px">${__cliCtx.e(m.compName)}${m.label ? ` · ${__cliCtx.e(m.label)}` : ''}</div>
+                    </td>
+                    <td class="l" style="white-space:normal;min-width:210px">
+                      <a href="#/match/${__cliCtx.e(m.fid)}" data-dm-link style="color:inherit;text-decoration:none;display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap">
+                        <span style="${m.side === 'home' ? 'font-weight:700' : ''}">${__cliCtx.e(m.homeName)}</span>
+                        <span class="tag sm" style="background:#f8fafc;font-weight:800">${m.hg}:${m.ag}</span>
+                        <span style="${m.side === 'away' ? 'font-weight:700' : ''}">${__cliCtx.e(m.awayName)}</span>
+                      </a>
+                    </td>
+                    <td>${badge}</td>
+                  </tr>`;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>` : `<div class="empty" style="margin-top:14px">В текущем сезоне (${__cliCtx.e(data.season || '')}) матчей при этом гендиректоре пока нет.${allT.games > 0 ? ` Всего за карьеру: <b>${allT.games}</b> матчей (${allT.wins}В-${allT.draws}Н-${allT.losses}П).` : ''}</div>`;
+
+      const initialLetter = String(d.displayName || 'Г').trim().charAt(0).toUpperCase() || 'Г';
+      const avatarHtml = d.photoUrl
+        ? `<img src="${__cliCtx.e(d.photoUrl)}" alt="" style="width:48px;height:48px;border-radius:50%;object-fit:cover;border:2px solid #bfdbfe">`
+        : `<div style="width:48px;height:48px;border-radius:50%;background:#eff6ff;border:2px solid #bfdbfe;color:#1e40af;display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:800">${__cliCtx.e(initialLetter)}</div>`;
+
+      card.innerHTML = `
+        <div class="row sp" style="align-items:flex-start;gap:12px;margin-bottom:14px">
+          <div class="row" style="gap:12px;align-items:center">
+            ${avatarHtml}
+            <div>
+              <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
+                <span class="tag sm" style="background:#eff6ff;color:#1e40af;border-color:#bfdbfe;font-weight:700">👔 Гендиректор</span>
+                <h3 style="margin:0;font-size:19px">${__cliCtx.e(d.displayName || 'Гендиректор')}</h3>
+                ${d.telegramUsername ? `<span class="tag sm" style="background:#f1f5f9;color:#334155">@${__cliCtx.e(String(d.telegramUsername).replace(/^@/, ''))}</span>` : ''}
+                ${!d.isHuman ? `<span class="tag sm" style="background:#f8fafc;color:#64748b">ИИ-управление</span>` : ''}
+              </div>
+              <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px;font-size:13px;color:#475569">
+                ${d.currentTeamLogo ? `<img class="t-logo sm" src="${d.currentTeamLogo}" alt="" style="width:20px;height:20px">` : ''}
+                ${d.currentTeamId
+                  ? `<a href="#/team/${__cliCtx.e(d.currentTeamId)}" data-dm-link style="font-weight:700;color:#0f172a;text-decoration:none">${__cliCtx.e(d.currentTeamName || 'Клуб')}</a>`
+                  : `<b>${__cliCtx.e(d.currentTeamName || 'Без активного клуба')}</b>`}
+                ${d.currentCompName ? `<span class="muted">(${__cliCtx.e(d.currentCompName)})</span>` : ''}
+                ${ls ? `<span class="tag sm" style="background:#eff6ff;color:#1e40af;border-color:#bfdbfe">${ls.pos}-е место · ${ls.pts} очк.</span>` : ''}
+                ${d.fanPoints != null ? `<span class="tag sm" style="background:#fff7ed;color:#c2410c;border-color:#fed7aa">🔥 Народный рейтинг ${d.fanPoints}</span>` : ''}
+                ${d.clubReputation != null ? `<span class="tag sm" style="background:#fef3c7;color:#92400e">⭐ Репутация ${d.clubReputation}</span>` : ''}
+              </div>
+              ${Array.isArray(d.managedTeams) && d.managedTeams.length > 1 ? `
+                <div class="muted small" style="margin-top:4px">Клубы: ${d.managedTeams.map((mt: any) => `<a href="#/team/${__cliCtx.e(mt.id)}" data-dm-link style="color:#1d4ed8">${__cliCtx.e(mt.name)}</a>`).join(', ')}</div>
+              ` : ''}
+            </div>
+          </div>
+          <button type="button" class="btn alt sm" id="dm_close_top">✕</button>
+        </div>
+
+        <div style="margin-bottom:6px;font-size:12.5px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:.03em">
+          Результаты и управление · Сезон ${__cliCtx.e(data.season || '')}
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:8px">
+          ${kpiHtml}
+        </div>
+
+        ${favsHtml}
+        ${admirersHtml}
+        ${compTableHtml}
+        ${matchesTableHtml}
+
+        <div class="row" style="margin-top:16px;justify-content:flex-end">
+          <button type="button" class="btn" id="dm_close_btn">Закрыть</button>
+        </div>
+      `;
+
+      mEl.querySelector('#dm_close_top')?.addEventListener('click', close);
+      mEl.querySelector('#dm_close_btn')?.addEventListener('click', close);
+      mEl.querySelectorAll('[data-dm-link]').forEach((a: any) => a.addEventListener('click', close));
+    } catch (err: any) {
+      if (!mEl.isConnected) return;
+      card.innerHTML = `
+        <div class="warn">${__cliCtx.e(err.message || 'Не удалось загрузить статистику гендиректора')}</div>
+        <div class="row" style="margin-top:12px;justify-content:flex-end">
+          <button type="button" class="btn alt" id="dm_err_close">Закрыть</button>
+        </div>`;
+      mEl.querySelector('#dm_err_close')?.addEventListener('click', close);
+    }
+  });
+}
+document.addEventListener('click', (ev: any) => {
+  const trg = ev.target.closest('[data-director-stats]');
+  if (!trg) return;
+  ev.preventDefault();
+  const dKey = trg.getAttribute('data-director-stats');
+  if (dKey) openDirectorDetailsModal(dKey);
 });
 function confirmModal({ title = 'Подтверждение', msg, okText = 'Да, продолжить', okStyle = '', onOk }: any) {
   const m = __cliCtx.modal(`

@@ -343,10 +343,11 @@ async function pgClub(app: any) {
           <div style="flex:1;min-width:250px">
             <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
               <b style="font-size:14.5px;color:#0f172a">🤝 Гендиректор и любимчики клуба (${relFavItems.length}/${relMaxFav})</b>
-              <span class="tag sm" style="background:#eff6ff;color:#1e40af;border-color:#bfdbfe;font-weight:700">
+              <button type="button" data-director-stats="${__cliCtx.e(relSnap.director?.directorKey || ('club_' + c.id))}" class="tag sm" style="cursor:pointer;background:#eff6ff;color:#1e40af;border-color:#bfdbfe;font-weight:700" title="Открыть статистику и досье гендиректора">
                 👔 ${__cliCtx.e(relSnap.director?.displayName || 'Руководитель клуба')}${relSnap.director?.telegramUsername ? ` (@${__cliCtx.e(String(relSnap.director.telegramUsername).replace(/^@/, ''))})` : ''}
-              </span>
+              </button>
               <button type="button" class="btn alt sm" id="btn_edit_director_name" style="padding:2px 8px;min-height:0;font-size:11.5px" title="Указать ваше имя как генерального директора клуба">✏️ Имя</button>
+              <button type="button" class="btn alt sm" data-director-stats="${__cliCtx.e(relSnap.director?.directorKey || ('club_' + c.id))}" style="padding:2px 8px;min-height:0;font-size:11.5px" title="Открыть статистику генерального директора">📊 Статистика</button>
             </div>
             <div class="small" style="margin-top:6px;color:#334155;line-height:1.45">
               ${relFavItems.length ? `

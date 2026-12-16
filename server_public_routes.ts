@@ -7,6 +7,7 @@ import { computeExpectedPointsPair, computeGoalkeeperCompMetrics, extractMatchPe
 import { getWrappedConfig } from "./server_analytics_wrapped.ts";
 import { ensureCampsDb } from "./server_camps_tournaments.ts";
 import { computePlayerMood } from "./server_player_morale.ts";
+import { getPublicClubDirectorSummary } from "./server_relationships.ts";
 import { buildStadiumMatchImpact } from "./server_stadium_activities.ts";
 import { STADIUM_CATEGORIES, STADIUM_PITCH_TYPES, STADIUM_ROOF_TYPES, StadiumRecord } from "./src/stadiums_catalog.ts";
 
@@ -1818,6 +1819,7 @@ __srvCtx.app.get("/api/team/:id/stats", async (req, res) => {
   try {
     const stats = await __srvCtx.getTeamStats(req.params.id, req.query, req.me?.role === "admin", req.me);
     if (!stats) return __srvCtx.fail(res, "\u041A\u043E\u043C\u0430\u043D\u0434\u0430 \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D\u0430", 404);
+    stats.directorSummary = getPublicClubDirectorSummary(__srvCtx.getRelationshipsCtx(), req.params.id);
     res.json(stats);
   } catch (err: any) {
     console.error("[/api/team/:id/stats]", err);

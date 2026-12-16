@@ -1115,6 +1115,10 @@ function getRelationshipsCtx(): RelationshipsContext {
     isAvail: __srvCtx.isAvail,
     getTransferWindowState: __srvCtx.getTransferWindowState,
     getCurrentGameDate: __srvCtx.getCurrentGameDate,
+    getTableForSeason: __srvCtx.getTableForSeason,
+    isIntraSquad: __srvCtx.isIntraSquad,
+    realAt: __srvCtx.realAt,
+    getMatch: __srvCtx.getMatch,
     ensureOwnerProfile: (actorKey: string, hintName?: string, hintPhoto?: string) =>
       ensureOwnerProfile(getAdsCtx(), actorKey, hintName, hintPhoto),
     needClub,

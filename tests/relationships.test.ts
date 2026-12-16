@@ -2,10 +2,13 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   addGameMonths,
+  buildDirectorStats,
   getCoachAdmirers,
   getClubFavoritePlayerRecord,
   getPlayerRelationshipsSummary,
+  getPublicClubDirectorSummary,
   handleCoachDismissalForRelationships,
+  listAllDirectorsStats,
   MAX_FAVORITE_PLAYERS,
   recordCoachBond,
   recordDirectorBond,
@@ -200,5 +203,54 @@ describe("Relationships system (coach, director, favorite player)", () => {
     const afterBench = getPlayerRelationshipsSummary(ctx, "p1");
     assert.equal(afterBench.isClubFavoritePlayer?.benchStreak, 3);
     assert.ok((afterBench.currentDirectorBond?.score || 0) < scoreBeforeBench);
+  });
+
+  it("aggregates full director statistics, favorite players, transfers, and public summary", () => {
+    const { db, ctx } = makeCtx({
+      getTableForSeason: () => [
+        { id: "t1", pts: 4 },
+        { id: "t2", pts: 1 },
+      ],
+    });
+    setClubFavoritePlayer(ctx, "t1", "p1");
+    recordDirectorBond(ctx, "t1", "p2", 16, "Личная беседа");
+    db.transfers = [
+      { id: "tr1", status: "approved", to: "t1", from: "t2" },
+      { id: "tr2", status: "approved", to: "t2", from: "t1" },
+      { id: "tr3", status: "pending", to: "t1", from: "t2" },
+    ];
+    db.fixtures = [
+      { id: "fx1", status: "done", season: "2026/27", comp: "rpl", date: "2026-08-01", home: "t1", away: "t2", hg: 2, ag: 0 },
+      { id: "fx2", status: "done", season: "2026/27", comp: "rpl", date: "2026-08-08", home: "t2", away: "t1", hg: 1, ag: 1 },
+      { id: "fx3", status: "done", season: "2025/26", comp: "cup", date: "2026-05-10", home: "t1", away: "t2", hg: 0, ag: 1 },
+    ];
+
+    const pub = getPublicClubDirectorSummary(ctx, "t1");
+    assert.equal(pub.director.displayName, "Алексей Гендир");
+    assert.equal(pub.favoritePlayers.length, 1);
+    assert.equal(pub.favoritePlayers[0].id, "p1");
+    assert.equal(pub.admirersCount, 2); // p1 (+22 => 72) and p2 (+16 => 66)
+
+    const stats = buildDirectorStats(ctx, "tg_123456", true);
+    assert.ok(stats);
+    assert.equal(stats.totals.games, 2);
+    assert.equal(stats.totals.wins, 1);
+    assert.equal(stats.totals.draws, 1);
+    assert.equal(stats.totals.losses, 0);
+    assert.equal(stats.totals.points, 4);
+    assert.equal(stats.totals.ppg, 2);
+    assert.equal(stats.totals.winRate, 50);
+    assert.equal(stats.totals.cleanSheets, 1);
+    assert.equal(stats.allTimeTotals.games, 3);
+    assert.equal(stats.management.transfersTotal, 2);
+    assert.equal(stats.management.transfersIn, 1);
+    assert.equal(stats.management.transfersOut, 1);
+    assert.equal(stats.admirersTotal, 2);
+    assert.equal(stats.leagueStanding?.pos, 1);
+
+    const dirList = listAllDirectorsStats(ctx);
+    assert.equal(dirList.directors.length, 1);
+    assert.equal(dirList.directors[0].director.directorKey, "tg_123456");
+    assert.equal(dirList.directors[0].favoritePlayers[0].name, "Иван Смирнов");
   });
 });

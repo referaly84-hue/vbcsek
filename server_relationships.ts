@@ -16,6 +16,10 @@ export interface RelationshipsContext {
   isAvail: (p: any, date?: string, comp?: string | null, tid?: string) => boolean;
   getTransferWindowState: () => any;
   getCurrentGameDate?: () => string;
+  getTableForSeason?: (comp: string, season?: string) => any[];
+  isIntraSquad?: (f: any) => boolean;
+  realAt?: (f: any) => Date;
+  getMatch?: (id: string) => any;
   ensureOwnerProfile: (actorKey: string, hintName?: string, hintPhoto?: string) => any;
   needClub: (req: Request, res: Response, next: () => void) => void;
   fail: (res: Response, msg: string, code?: number) => void;
@@ -1077,7 +1081,455 @@ export function buildRelationshipsClubSnapshot(ctx: RelationshipsContext, teamId
   };
 }
 
+export function getPublicClubDirectorSummary(ctx: RelationshipsContext, teamId: string) {
+  const favState = getClubFavoritePlayerRecord(ctx, teamId);
+  const db = ctx.getDb();
+  ensureRelationshipsStores(db);
+  const roster = teamId ? ctx.rosterOf(teamId) : [];
+  let admirersCount = 0;
+  for (const p of roster) {
+    const rel = getPlayerRelationshipsSummary(ctx, p);
+    if (rel.favoriteDirector?.isCurrentClubDirector) admirersCount++;
+  }
+  return {
+    director: favState.director,
+    favoritePlayers: favState.items.map((x: any) => ({
+      id: x.playerId,
+      name: x.playerName,
+      pos: x.pos,
+      age: x.age || null,
+      selectedAtGameDate: x.selectedAtGameDate,
+      unlockDateRu: x.unlockDateRu,
+      isUnlocked: x.isUnlocked,
+      benchStreak: x.benchStreak,
+    })),
+    maxFavorites: favState.maxFavorites,
+    admirersCount,
+  };
+}
+
+interface DirectorRecordEntry {
+  directorKey: string;
+  displayName: string;
+  telegramUsername: string;
+  telegramId: string | null;
+  photoUrl: string;
+  isHuman: boolean;
+  managedTeamIds: string[];
+  primaryTeamId: string | null;
+}
+
+function collectDirectorRegistry(ctx: RelationshipsContext): Map<string, DirectorRecordEntry> {
+  const db = ctx.getDb();
+  ensureRelationshipsStores(db);
+  const map = new Map<string, DirectorRecordEntry>();
+
+  const ensureEntry = (key: string, patch: Partial<DirectorRecordEntry>): DirectorRecordEntry => {
+    let cur = map.get(key);
+    if (!cur) {
+      cur = {
+        directorKey: key,
+        displayName: patch.displayName || "Гендиректор клуба",
+        telegramUsername: patch.telegramUsername || "",
+        telegramId: patch.telegramId || null,
+        photoUrl: patch.photoUrl || "",
+        isHuman: Boolean(patch.isHuman),
+        managedTeamIds: [],
+        primaryTeamId: patch.primaryTeamId || null,
+      };
+      map.set(key, cur);
+    } else {
+      if (patch.displayName && (cur.displayName === "Гендиректор клуба" || patch.isHuman)) {
+        cur.displayName = patch.displayName;
+      }
+      if (patch.telegramUsername && !cur.telegramUsername) cur.telegramUsername = patch.telegramUsername;
+      if (patch.telegramId && !cur.telegramId) cur.telegramId = patch.telegramId;
+      if (patch.photoUrl && !cur.photoUrl) cur.photoUrl = patch.photoUrl;
+      if (patch.isHuman) cur.isHuman = true;
+      if (!cur.primaryTeamId && patch.primaryTeamId) cur.primaryTeamId = patch.primaryTeamId;
+    }
+    return cur;
+  };
+
+  for (const t of Array.isArray(db.teams) ? db.teams : []) {
+    if (!t || t.comp === "europe" || t.national || t.nationalForeign) continue;
+    const isOwned = ctx.isClubOwned(t.id);
+    const hasCustomProf = Boolean(db.ownerProfiles?.[`club:${t.id}`]?.customName);
+    const hasFavs = normalizeClubFavoriteList(db.clubFavoritePlayers?.[t.id]).length > 0;
+    if (!isOwned && !hasCustomProf && !hasFavs) continue;
+
+    const dir = resolveDirectorIdentity(ctx, t.id);
+    const prof = db.ownerProfiles?.[`club:${t.id}`] || {};
+    const entry = ensureEntry(dir.directorKey, {
+      displayName: dir.displayName,
+      telegramUsername: dir.telegramUsername,
+      telegramId: dir.telegramId,
+      photoUrl: String(prof.photoUrl || ""),
+      isHuman: dir.isHuman,
+      primaryTeamId: t.id,
+    });
+    if (!entry.managedTeamIds.includes(t.id)) {
+      entry.managedTeamIds.push(t.id);
+    }
+    if (!entry.primaryTeamId || isOwned) {
+      entry.primaryTeamId = t.id;
+    }
+  }
+
+  for (const rel of Object.values(db.playerRelationships || {}) as any[]) {
+    for (const [dKey, b] of Object.entries(rel?.directorBonds || {}) as [string, any][]) {
+      if (!b || typeof b !== "object") continue;
+      if (map.has(dKey)) continue;
+      const tid = b.teamId ? String(b.teamId) : null;
+      ensureEntry(dKey, {
+        displayName: String(b.name || "Гендиректор"),
+        telegramUsername: String(b.telegramUsername || ""),
+        telegramId: dKey.startsWith("tg_") ? dKey.slice(3) : null,
+        isHuman: true,
+        primaryTeamId: tid,
+      });
+    }
+  }
+
+  return map;
+}
+
+function makeEmptyDirectorBucket() {
+  return {
+    games: 0,
+    wins: 0,
+    draws: 0,
+    losses: 0,
+    points: 0,
+    gf: 0,
+    ga: 0,
+    gd: 0,
+    cleanSheets: 0,
+    ppg: 0,
+    winRate: 0,
+  };
+}
+
+function finalizeDirectorBucket(b: any) {
+  b.ppg = b.games > 0 ? +(b.points / b.games).toFixed(2) : 0;
+  b.winRate = b.games > 0 ? Math.round((b.wins / b.games) * 100) : 0;
+  return b;
+}
+
+function resolveDirectorEntryByKeyOrTeam(
+  ctx: RelationshipsContext,
+  keyOrTeam: string
+): DirectorRecordEntry | null {
+  const clean = String(keyOrTeam || "").trim();
+  if (!clean) return null;
+  const registry = collectDirectorRegistry(ctx);
+  if (registry.has(clean)) return registry.get(clean)!;
+  if (clean.startsWith("club_")) {
+    const tid = clean.slice(5);
+    const dir = resolveDirectorIdentity(ctx, tid);
+    if (registry.has(dir.directorKey)) return registry.get(dir.directorKey)!;
+    if (ctx.team(tid)) {
+      return {
+        directorKey: dir.directorKey,
+        displayName: dir.displayName,
+        telegramUsername: dir.telegramUsername,
+        telegramId: dir.telegramId,
+        photoUrl: "",
+        isHuman: dir.isHuman,
+        managedTeamIds: [tid],
+        primaryTeamId: tid,
+      };
+    }
+  }
+  if (ctx.team(clean)) {
+    const dir = resolveDirectorIdentity(ctx, clean);
+    return (
+      registry.get(dir.directorKey) || {
+        directorKey: dir.directorKey,
+        displayName: dir.displayName,
+        telegramUsername: dir.telegramUsername,
+        telegramId: dir.telegramId,
+        photoUrl: "",
+        isHuman: dir.isHuman,
+        managedTeamIds: [clean],
+        primaryTeamId: clean,
+      }
+    );
+  }
+  return null;
+}
+
+export function buildDirectorStats(ctx: RelationshipsContext, keyOrTeam: string, includeMatches = true) {
+  const entry = resolveDirectorEntryByKeyOrTeam(ctx, keyOrTeam);
+  if (!entry) return null;
+
+  const db = ctx.getDb();
+  ensureRelationshipsStores(db);
+  const curS = ctx.S();
+  const teamSet = new Set(entry.managedTeamIds);
+
+  const season = makeEmptyDirectorBucket();
+  const allTime = makeEmptyDirectorBucket();
+  const byCompMap = new Map<string, any>();
+  const recentMatches: any[] = [];
+
+  const doneFixtures = (Array.isArray(db.fixtures) ? db.fixtures : [])
+    .filter((f: any) => f && f.status === "done" && !f.err && !(ctx.isIntraSquad?.(f)))
+    .sort((a: any, b: any) => {
+      const ta = ctx.realAt ? ctx.realAt(a).getTime() : 0;
+      const tb = ctx.realAt ? ctx.realAt(b).getTime() : 0;
+      return tb - ta || String(b.date || "").localeCompare(String(a.date || ""));
+    });
+
+  for (const f of doneFixtures) {
+    let matchedSide: "home" | "away" | null = null;
+    for (const side of ["home", "away"] as const) {
+      const tid = f[side];
+      if (!tid) continue;
+      const mObj = ctx.getMatch ? ctx.getMatch(f.id) : null;
+      const stampedDir = mObj?.ctx?.directors?.[side]?.directorKey;
+      if (stampedDir) {
+        if (stampedDir === entry.directorKey) {
+          matchedSide = side;
+          break;
+        }
+      } else if (teamSet.has(tid)) {
+        matchedSide = side;
+        break;
+      }
+    }
+    if (!matchedSide) continue;
+
+    const hg = typeof f.hg === "number" ? f.hg : (typeof f.homeScore === "number" ? f.homeScore : Number(f.st?.teams?.home?.g || 0));
+    const ag = typeof f.ag === "number" ? f.ag : (typeof f.awayScore === "number" ? f.awayScore : Number(f.st?.teams?.away?.g || 0));
+    const gf = matchedSide === "home" ? hg : ag;
+    const ga = matchedSide === "home" ? ag : hg;
+    const win = gf > ga ? 1 : 0;
+    const draw = gf === ga ? 1 : 0;
+    const loss = gf < ga ? 1 : 0;
+    const cs = ga === 0 ? 1 : 0;
+
+    const apply = (b: any) => {
+      b.games += 1;
+      b.wins += win;
+      b.draws += draw;
+      b.losses += loss;
+      b.points += win * 3 + draw;
+      b.gf += gf;
+      b.ga += ga;
+      b.gd = b.gf - b.ga;
+      b.cleanSheets += cs;
+    };
+    apply(allTime);
+
+    if ((f.season || curS) === curS) {
+      apply(season);
+      if (includeMatches) {
+        const compId = String(f.comp || "other");
+        if (!byCompMap.has(compId)) {
+          byCompMap.set(compId, {
+            comp: compId,
+            compName: ctx.compName(compId) || compId.toUpperCase(),
+            ...makeEmptyDirectorBucket(),
+          });
+        }
+        apply(byCompMap.get(compId));
+        if (recentMatches.length < 25) {
+          recentMatches.push({
+            fid: f.id,
+            date: f.date || "",
+            comp: compId,
+            compName: ctx.compName(compId) || compId.toUpperCase(),
+            label: f.label || (f.round ? `${f.round} тур` : ""),
+            side: matchedSide,
+            homeId: f.home,
+            awayId: f.away,
+            homeName: ctx.tn(f.home),
+            awayName: ctx.tn(f.away),
+            hg,
+            ag,
+            result: win ? "W" : draw ? "D" : "L",
+          });
+        }
+      }
+    }
+  }
+
+  finalizeDirectorBucket(season);
+  finalizeDirectorBucket(allTime);
+  const byComp = [...byCompMap.values()]
+    .map(finalizeDirectorBucket)
+    .sort((a, b) => b.games - a.games || b.points - a.points);
+
+  // Favorite players of this director across managed teams
+  const favoritePlayers: any[] = [];
+  const seenFavPid = new Set<string>();
+  for (const tid of entry.managedTeamIds) {
+    const rec = getClubFavoritePlayerRecord(ctx, tid);
+    for (const fv of rec.items) {
+      if (seenFavPid.has(fv.playerId)) continue;
+      seenFavPid.add(fv.playerId);
+      favoritePlayers.push({
+        id: fv.playerId,
+        name: fv.playerName,
+        pos: fv.pos || "ЦП",
+        age: fv.age || null,
+        teamId: tid,
+        teamName: ctx.tn(tid),
+        selectedAtGameDate: fv.selectedAtGameDate,
+        unlockGameDate: fv.unlockGameDate,
+        unlockDateRu: fv.unlockDateRu,
+        isUnlocked: fv.isUnlocked,
+        remainingText: fv.remainingText,
+        benchStreak: fv.benchStreak,
+        fanBonusGivenCount: fv.fanBonusGivenCount,
+      });
+    }
+  }
+
+  // Players across the league whose favorite director is this GM (score >= 60)
+  const admirers: any[] = [];
+  let talksAndBondsCount = 0;
+  for (const p of Array.isArray(db.players) ? db.players : []) {
+    if (!p?.id) continue;
+    const rel = db.playerRelationships?.[p.id];
+    const b = rel?.directorBonds?.[entry.directorKey];
+    if (b && (Number(b.score || 50) !== 50 || (Array.isArray(b.reasons) && b.reasons.length > 0))) {
+      talksAndBondsCount++;
+    }
+    const sc = Number(b?.score || 0);
+    if (sc >= 60) {
+      admirers.push({
+        id: p.id,
+        name: p.name,
+        pos: p.pos || "ЦП",
+        teamId: p.teamId || null,
+        teamName: p.teamId ? ctx.tn(p.teamId) : (p.abroadClub || "Свободный агент"),
+        isCurrentClub: Boolean(p.teamId && teamSet.has(p.teamId)),
+        score: sc,
+        reasons: Array.isArray(b.reasons) ? b.reasons.slice(0, 2) : [],
+      });
+    }
+  }
+  admirers.sort((a, b) => Number(b.isCurrentClub) - Number(a.isCurrentClub) || b.score - a.score);
+
+  // Approved transfers count involving managed clubs
+  let transfersIn = 0;
+  let transfersOut = 0;
+  for (const tr of Array.isArray(db.transfers) ? db.transfers : []) {
+    if (!tr || tr.status !== "approved") continue;
+    if (tr.to && teamSet.has(tr.to)) transfersIn++;
+    if (tr.from && teamSet.has(tr.from)) transfersOut++;
+  }
+
+  const primaryTeam = entry.primaryTeamId ? ctx.team(entry.primaryTeamId) : null;
+  let leagueStanding: { pos: number; pts: number; comp: string; compName: string } | null = null;
+  if (primaryTeam && primaryTeam.comp && ctx.getTableForSeason) {
+    const tbl = ctx.getTableForSeason(primaryTeam.comp, curS) || [];
+    const idx = tbl.findIndex((r: any) => r?.id === primaryTeam.id || r?.teamId === primaryTeam.id);
+    if (idx !== -1) {
+      leagueStanding = {
+        pos: idx + 1,
+        pts: Number(tbl[idx]?.pts || 0),
+        comp: primaryTeam.comp,
+        compName: ctx.compName(primaryTeam.comp),
+      };
+    }
+  }
+
+  const fanPts = primaryTeam && db.clubFanRatings?.[primaryTeam.id]?.fanPoints != null
+    ? Math.round(Number(db.clubFanRatings[primaryTeam.id].fanPoints))
+    : null;
+
+  return {
+    season: curS,
+    director: {
+      directorKey: entry.directorKey,
+      displayName: entry.displayName,
+      telegramUsername: entry.telegramUsername,
+      telegramId: entry.telegramId,
+      photoUrl: entry.photoUrl,
+      isHuman: entry.isHuman,
+      currentTeamId: primaryTeam?.id || null,
+      currentTeamName: primaryTeam?.name || "Без активного клуба",
+      currentTeamLogo: primaryTeam ? ctx.teamLogo(primaryTeam.id) : null,
+      currentCompName: primaryTeam ? ctx.compName(primaryTeam.comp) : "",
+      clubReputation: primaryTeam ? Number(primaryTeam.reputation ?? 60) : null,
+      fanPoints: fanPts,
+      managedTeams: entry.managedTeamIds
+        .map((tid) => ctx.team(tid))
+        .filter(Boolean)
+        .map((t: any) => ({
+          id: t.id,
+          name: t.name,
+          logo: ctx.teamLogo(t.id),
+          comp: t.comp,
+          compName: ctx.compName(t.comp),
+        })),
+    },
+    leagueStanding,
+    favoritePlayers,
+    maxFavorites: MAX_FAVORITE_PLAYERS,
+    admirers: admirers.slice(0, 24),
+    admirersTotal: admirers.length,
+    totals: season,
+    allTimeTotals: allTime,
+    byComp,
+    recentMatches,
+    management: {
+      transfersTotal: transfersIn + transfersOut,
+      transfersIn,
+      transfersOut,
+      admirersCount: admirers.length,
+      favoritePlayersCount: favoritePlayers.length,
+      talksAndBondsCount,
+    },
+  };
+}
+
+export function listAllDirectorsStats(ctx: RelationshipsContext) {
+  const registry = collectDirectorRegistry(ctx);
+  const list: any[] = [];
+  for (const key of registry.keys()) {
+    const st = buildDirectorStats(ctx, key, false);
+    if (!st) continue;
+    list.push({
+      director: st.director,
+      leagueStanding: st.leagueStanding,
+      favoritePlayers: st.favoritePlayers,
+      maxFavorites: st.maxFavorites,
+      admirersTotal: st.admirersTotal,
+      totals: st.totals,
+      allTimeTotals: st.allTimeTotals,
+      management: st.management,
+    });
+  }
+  list.sort(
+    (a, b) =>
+      Number(b.director.isHuman) - Number(a.director.isHuman) ||
+      b.totals.points - a.totals.points ||
+      b.totals.winRate - a.totals.winRate ||
+      b.admirersTotal - a.admirersTotal ||
+      String(a.director.displayName).localeCompare(String(b.director.displayName), "ru")
+  );
+  return {
+    season: ctx.S(),
+    directors: list,
+  };
+}
+
 export function registerRelationshipsRoutes(app: Express, ctx: RelationshipsContext) {
+  app.get("/api/directors", (_req: any, res: Response) => {
+    res.json(listAllDirectorsStats(ctx));
+  });
+
+  app.get("/api/director/:key/stats", (req: any, res: Response) => {
+    const key = decodeURIComponent(String(req.params.key || "")).trim();
+    const st = buildDirectorStats(ctx, key, true);
+    if (!st) return ctx.fail(res, "Генеральный директор не найден", 404);
+    res.json(st);
+  });
+
   app.get("/api/club/relationships", ctx.needClub, (req: any, res: Response) => {
     const snap = buildRelationshipsClubSnapshot(ctx, req.tid);
     res.json({ ok: 1, ...snap });
